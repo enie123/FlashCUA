@@ -1,0 +1,203 @@
+"""Talk mode without a model, a server or a desktop: the session of cli.py, the socket of talk.py and the recorder script."""
+import io
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from collections import deque
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "live"))
+import cli
+import talk
+import wire
+
+
+class Desk:
+    name, W, H, size = ":test", 64, 32, (64, 32)
+
+    def look(self): return np.zeros((32, 64, 3), np.uint8), time.perf_counter()
+    def pointer(self): return 0, 0
+    def grab(self): return None
+
+
+class Hands:
+    """Like desk.Hands, but the steps are carried out only when carry() is called."""
+    def __init__(self): self.queue, self.steps, self.drops = [], [], 0
+    def run(self, step, done): self.queue.append((step, done))
+    def drop(self): self.queue.clear(); self.drops += 1
+
+    def carry(self):
+        while self.queue:
+            step, done = self.queue.pop(0)
+            if step[1] != "noop": self.steps.append(step)
+            done(time.perf_counter())
+
+
+class Link:
+    def __init__(self): self.sent, self.incoming, self.closed = [], deque(), False
+    def send(self, kind, data): self.sent.append((kind, bytes(data)))
+    def waiting(self): return 0
+    def rtt(self): return 0
+    def close(self): self.closed = True
+
+    def recv(self, ms):
+        if self.closed: raise ConnectionError("closed")
+        if self.incoming: return self.incoming.popleft()
+        time.sleep(.002)
+
+    def ctrl(self): return [json.loads(d) for k, d in self.sent if k == wire.CTRL]
+
+
+def until(true, seconds=3):
+    t = time.time()
+    while not true():
+        if time.time() - t > seconds: raise AssertionError("it did not happen in time")
+        time.sleep(.002)
+
+
+class Scratch(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory(); self.addCleanup(d.cleanup); self.dir = Path(d.name)
+        p = patch.dict(os.environ, FLASHCUA_TALK=str(self.dir / "talk.sock")); p.start(); self.addCleanup(p.stop)
+
+
+class SessionTest(Scratch):
+    def setUp(self):
+        super().setUp(); self.told = []; self.hands = Hands(); self.words = deque()
+        self.t = cli.Talk(SimpleNamespace(frames="none"), self.dir / "out", Desk(), self.hands, self.words, threading.Event(), lambda *x: self.told.append(x))
+        self.t.link = Link(); self.addCleanup(self.t.ev.close); self.addCleanup(self.t.saver.shutdown)
+
+    def act(self, n, text, final=True): self.t.on_act(n, 0, final, text, self.t.ms())
+
+    def test_an_ending_is_not_the_end(self):
+        self.act(1, "«click!5,6»"); self.act(2, '«done!"Clicked it"»'); self.hands.carry()
+        self.assertEqual(self.told, [("act", "click!5,6"), ("done", "Clicked it")])
+        self.assertFalse(self.t.over.is_set()); self.assertEqual(self.t.acted, 2)
+        self.act(3, "«click!7,8»"); self.act(4, '«answer!"42"»'); self.hands.carry()
+        self.assertEqual([s[2] for s in self.hands.steps if s[1] == "click"], [["5", "6"], ["7", "8"]])
+        self.assertEqual(self.told[-1], ("answer", "42")); self.assertFalse(self.t.over.is_set())
+
+    def test_stop(self):
+        self.act(1, "«click!5,6»"); self.act(2, '«type!"hello', final=False)
+        self.t.stop()
+        self.assertEqual(self.hands.drops, 1); sent = self.t.link.ctrl(); self.assertEqual(sent[-2], {"stop": True})
+        self.act(2, '«type!"hello and more"»'); self.act(3, "«click!1,1»")                 # on their way as the user pressed the key
+        self.hands.carry()
+        self.assertEqual(self.hands.steps, []); self.assertEqual(self.t.acted, 3); self.assertEqual(self.told, [])
+        self.t.pong({"pong": sent[-1]["ping"], "at": 0}, self.t.ms())                      # the server has it: from here on everything counts again
+        self.act(3, "«click!1,1»"); self.act(4, "«click!7,8»"); self.hands.carry()
+        self.assertEqual([s[2] for s in self.hands.steps], [["7", "8"]]); self.assertEqual(self.t.acted, 4)
+
+    def test_new_words_count_even_if_the_stop_was_not_confirmed(self):
+        self.t.stop(); self.t.say("go on"); self.act(1, "«click!7,8»"); self.hands.carry()
+        self.assertEqual(len(self.hands.steps), 1); self.assertEqual(list(self.words), ["go on"])
+
+    def test_no_pictures_at_rest(self):
+        self.t.AWAKE = .3; link = self.t.link; kinds = lambda: [k for k, _ in link.sent if k in (wire.FRAME, wire.SAY)]
+        playing = threading.Thread(target=self.t.play, args=(float("inf"),)); playing.start()
+        try:
+            until(lambda: kinds().count(wire.FRAME) >= 3); time.sleep(.5); n = len(kinds()); time.sleep(.3)
+            self.assertEqual(len(kinds()), n)                                              # it rests
+            self.t.say("first"); until(lambda: wire.SAY in kinds())
+            self.assertEqual(kinds()[n:n + 2], [wire.FRAME, wire.SAY])                     # a new picture goes ahead of the words
+            time.sleep(.6); n = len(kinds()); self.t.wake(); until(lambda: len(kinds()) > n)
+            self.assertLess(len(kinds()) - n, 4)                                           # (and the ticks it slept through are not made up for)
+        finally: self.t.finish("interrupted"); playing.join(5)
+        self.assertFalse(playing.is_alive()); self.assertTrue(link.closed)
+
+
+class CommandTest(Scratch):
+    def test_a_lost_session_keeps_the_words(self):
+        """The server goes away while something is said, and comes back: the words open a new session. Then a stop, and the end."""
+        links, out, refused = [], [], []
+
+        class Net:
+            def __init__(self, lib): pass
+            def connect(self, relay):
+                if refused: refused.pop(); raise ConnectionError("could not connect")
+                links.append(Link()); links[-1].incoming.append((wire.LOG, wire.ctrl(units=[63, 31]))); return links[-1]
+
+        said = lambda i: [wire.parse_say(d)[1] for k, d in links[i].sent if k == wire.SAY]
+        a = SimpleNamespace(out=str(self.dir / "out"), relay="x:1", frames="none", notify=False); hands = Hands(); result = []
+
+        def steps():
+            try:
+                until(lambda: "ready" in "".join(out)); talk.send({"say": " open  the\nsettings "}); until(lambda: said(0) == ["open the settings"])
+                links[0].incoming.append((wire.LOG, wire.ctrl(error="the session failed: test"))); until(lambda: "server error" in "".join(out))
+                refused.append(1); talk.send({"say": "nobody there"}); until(lambda: "Nothing was sent" in "".join(out)); time.sleep(.1); self.assertEqual(len(links), 1)
+                talk.send({"say": "try again"}); until(lambda: len(links) == 2 and said(1) == ["try again"])
+                talk.send({"say": "Stop."}); until(lambda: {"stop": True} in links[1].ctrl()); result.append("ok")
+            except BaseException as e: result.append(repr(e))
+            os.kill(os.getpid(), 15)
+
+        import signal
+        for s in (signal.SIGTERM, signal.SIGHUP): self.addCleanup(signal.signal, s, signal.getsignal(s))
+        with patch.object(cli, "setup_env", lambda a: ({}, Desk(), hands)), patch.object(wire, "Net", Net), patch("builtins.print", lambda *x, **k: out.append(" ".join(map(str, x)))), patch.object(sys, "stdin", io.StringIO()):
+            threading.Thread(target=steps).start(); cli.cmd_talk(a)
+        self.assertEqual(result, ["ok"]); self.assertEqual(said(1), ["try again"]); self.assertGreater(hands.drops, 0)
+        self.assertEqual(next(m["options"] for m in links[0].ctrl() if "options" in m), {"dump": False})
+        self.assertFalse(talk.path().exists())
+
+
+class SocketTest(Scratch):
+    def test_messages(self):
+        got = []
+        def take(m):
+            if m.get("say") == "bad": raise ValueError("no")
+            got.append(m)
+        with self.assertRaisesRegex(ConnectionError, "not running"): talk.send({})
+        with talk.serve(take):
+            self.assertEqual(stat.S_IMODE(talk.path().stat().st_mode), 0o600)
+            talk.send({"say": "«ü»"}); talk.send({"stop": True}); self.assertEqual(got, [{"say": "«ü»"}, {"stop": True}])
+            with self.assertRaisesRegex(ValueError, "no"): talk.send({"say": "bad"})
+            with self.assertRaisesRegex(SystemExit, "already running"), talk.serve(take): pass
+            talk.send({"listen": True}); self.assertEqual(got[-1], {"listen": True})
+        self.assertFalse(talk.path().exists())
+        talk.path().write_text("")                                                         # left behind
+        with talk.serve(take): talk.send({"say": "x"})
+
+    def test_what_stops_at_once(self):
+        for x in ("stop", "Stop.", " STOP! ", "Stop it.", "stop now"): self.assertTrue(talk.STOP.fullmatch(x), x)
+        for x in ("stop the music", "don't stop", "", "non-stop"): self.assertFalse(talk.STOP.fullmatch(x), x)
+
+
+class ScriptTest(Scratch):
+    """talk.sh with a recorder that writes what it is told, and a transcriber that prints the recording."""
+    def setUp(self):
+        super().setUp(); self.bin = self.dir / "bin"; self.bin.mkdir()
+        for name, text in dict(audio='[ "$1" = transcribe ] && cat "$2"', **{"notify-send": f'shift 5; echo "$@" >> {self.dir}/notes'},
+                               **{"pw-record": 'for f; do :; done; trap \'printf "  Open the\\n settings.\\n" > "$f"; exit 0\' INT; : > "$f"; while :; do sleep .02; done'}).items():
+            (self.bin / name).write_text("#!/bin/bash\n" + text + "\n"); (self.bin / name).chmod(0o755)
+        self.env = {**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}", "AUDIO_BIN": str(self.bin / "audio"), "XDG_RUNTIME_DIR": str(self.dir), "UFV_VENV": sys.prefix}
+
+    def script(self, *a, **env): return subprocess.run([str(ROOT / "live/talk.sh"), *a], env={**self.env, **env}, capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)
+    def left(self): return [p.name for p in self.dir.glob("flashcua-talk*")]
+
+    def test_two_presses(self):
+        got = []
+        with talk.serve(got.append):
+            r = self.script("toggle"); self.assertEqual(r.returncode, 0, r.stderr); self.assertEqual(got, [{"listen": True}]); self.assertEqual(len(self.left()), 2)
+            time.sleep(.1)
+            r = self.script("toggle"); self.assertEqual(r.returncode, 0, r.stderr); self.assertEqual(got[1:], [{"say": "Open the settings."}]); self.assertEqual(self.left(), [])
+            self.script("stop"); self.script("say", "go", "back"); self.assertEqual(got[2:], [{"stop": True}, {"say": "go back"}])
+
+    def test_failures_are_told(self):
+        r = self.script("toggle"); self.assertEqual(r.returncode, 1); self.assertIn("not running", (self.dir / "notes").read_text()); self.assertEqual(self.left(), [])
+        self.assertEqual(self.script("stop").returncode, 1); self.assertEqual(self.script("nonsense").returncode, 2)
+        with talk.serve(lambda m: None):
+            self.script("toggle"); time.sleep(.1); r = self.script("toggle", AUDIO_BIN="/bin/false")
+            self.assertEqual(r.returncode, 1); self.assertIn("could not be transcribed", r.stdout); self.assertEqual(self.left(), [])
+
+
+if __name__ == "__main__": unittest.main()

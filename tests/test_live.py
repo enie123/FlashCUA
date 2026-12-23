@@ -198,6 +198,87 @@ class LiveTest(unittest.IsolatedAsyncioTestCase):
         messages = [wire.parse_tokens(d) for k, d in s.link.messages if k == wire.TOKENS]
         self.assertEqual(messages[-1][-1], (1, 1, True, "«noop!»"))
 
+    def script(self, s, *answers):
+        """Each request gets the next answer, in two pieces; an answer can come with something that happens just before a piece (0 or 1)."""
+        answers = iter(answers)
+
+        async def generate(ids, at, max_tokens):
+            text, *event = next(answers)
+            half = len(text) // 2
+            for i, piece in enumerate((text[:half], text[half:])):
+                if event and event[0] == i:
+                    event[1]()
+                yield SimpleNamespace(num_cached_tokens=0, outputs=[SimpleNamespace(text=piece, token_ids=list(piece.encode()))], finished=i == 1)
+
+        s._request = generate
+
+    @staticmethod
+    def sent(s):
+        return [wire.parse_tokens(d)[-1] for k, d in s.link.messages if k == wire.TOKENS]
+
+    async def test_nothing_goes_out_after_a_stop(self):
+        stop = json.dumps({"stop": True})
+        for piece in (0, 1):                                       # before the first token, and within the answer
+            s = make_session()
+            s._say(0, 0, "test request")
+            self.script(s, ("thinking</think>«click!511,413»", piece, lambda: s._ctrl(0, stop)))
+            await s.turn(frame(1))
+            self.assertFalse(any("click" in text for _, _, _, text in self.sent(s)), piece)
+            self.assertEqual(self.sent(s)[-1], (1, 1, True, "«noop!»"))
+            self.assertTrue(s.resting)
+            self.assertEqual(s.ctx.turns[-1].say, "test request")
+            self.assertIn("«noop!»", bytes(s.ctx.turns[-1].reply[:-1]).decode())
+            self.assertFalse(s.errors)
+
+    async def test_words_after_a_stop_get_a_whole_answer(self):
+        s = make_session()
+        s._say(0, 0, "first request")
+
+        def stop_and_go_on():
+            s._ctrl(0, json.dumps({"stop": True}))
+            s._say(0, 0, "second request")
+
+        self.script(s, ("thinking</think>«click!1,1»", 0, stop_and_go_on), ("thinking</think>«click!511,413»",))
+        await s.turn(frame(1))
+        self.assertEqual(self.sent(s)[-1], (1, 1, True, "«click!511,413»"))
+        self.assertFalse(s.resting)
+
+    async def test_words_at_the_end_of_a_task_start_the_next(self):
+        s = make_session(prime=False, ahead=False, shrink_ahead=False)
+        s._say(0, 0, "first request")
+        self.script(s, ('thinking</think>«done!"First"»', 1, lambda: s._say(0, 0, "second request")), ("thinking</think>«click!511,413»",))
+        await s.turn(frame(1))
+        self.assertFalse(s.resting)
+        await s.turn(frame(2))
+        self.assertEqual(s.ctx.turns[-1].say, "second request")
+        self.assertFalse(s.resting)
+
+    async def test_words_wait_for_a_new_picture_after_a_pause(self):
+        def picture(n, age):
+            f = frame(n)
+            f.at = session.now() - age
+            return f
+
+        for new, expected in ((True, 2), (False, 1)):              # without a new one the old one has to do
+            s = make_session(prime=False, ahead=False, shrink_ahead=False)
+            s.response = 'thinking</think>«done!"Finished"»'
+            s.latest = picture(1, 60000)
+            s._say(session.now(), 0, "test request")
+            loop = asyncio.create_task(s.run())
+            await asyncio.sleep(.05)
+            self.assertFalse(s.requests)
+            if new:
+                s.latest = picture(2, 0)
+                s.wake.set()
+            for _ in range(100):
+                if s.log:
+                    break
+                await asyncio.sleep(.01)
+            self.assertEqual(s.log[-1]["frame"], expected)
+            s.closed = True
+            s.wake.set()
+            await loop
+
     async def test_deepseek_newest_frame_only(self):
         s = make_session("deepseek")
         history(s, 9)

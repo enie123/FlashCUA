@@ -545,7 +545,8 @@ class Session:
         while not self.closed:
             f, t = self.latest, now(); fresh = self.fresh(f)
             if self.o.get("prime", True) and self.resting and not self.said and f is not None and f.n > self.primed and not self.held: await self.prime(f); continue
-            if f is None or (self.resting and not self.said) or (not fresh and not self.said) or (t < self.hold and not self.said):
+            late = self.said and f is not None and t - f.at > 1000 and t - self.sentences[-1][0] < 500      # (a client that had paused its pictures, as talk mode does: the one that goes with these words is on its way)
+            if f is None or late or (self.resting and not self.said) or (not fresh and not self.said) or (t < self.hold and not self.said):
                 self.wake.clear()
                 try: await asyncio.wait_for(self.wake.wait(), max(.001, (self.hold - t) / 1e3) if t < self.hold and fresh and not self.resting else .5)
                 except asyncio.TimeoutError: pass
@@ -628,16 +629,18 @@ class Session:
             t_p = now(); stamp = self.stamp(f); ids, at, _ = c.prompt(len(c.turns), c.cut, f, say, stamp); gen = self._request(ids, at, int(self.o.get("max_tokens", 1500))); text, toks, t_first, again = "", [], 0, False
             async for out in gen:
                 if not t_first:
-                    if self.said: say = " ".join([say, *self.said]).strip(); heard += self.sentences; self.said.clear(); self.sentences.clear(); again = True; break
+                    if self.said: say = " ".join([say, *self.said]).strip(); heard += self.sentences; self.said.clear(); self.sentences.clear(); self.stopped = False; again = True; break
                     t_first = now(); cached = getattr(out, "num_cached_tokens", None); self.n += 1; self.acts.append([self.n, f.n if f else self.used, False, c.lead]); act = self.acts[-1]; del self.acts[:-4]
+                if self.stopped: break                                                       # (a stop: what the model writes from here on goes nowhere)
                 o = out.outputs[0]; text += o.text; toks.extend(o.token_ids); act[3], ends = program((lambda t: ds_calls(t, out.finished) if getattr(c, "calls", False) else ds_points(re.sub(r"^«+", "«", t)) if c.format == "deepseek" else t)(c.lead + text if c.effort == "off" else text.partition(c.mark)[2]), out.finished, self.one)
                 act[2] = out.finished; self._send()
-                if self.stopped or ends: break
+                if ends: break
             await gen.aclose()
             if not again: break
             redo += 1
         # Only a sentence, no program: it speaks to the user. Once it may have forgotten the program, and is told so; twice in a row it means that it has finished.
         # An answer with anything like a command in it is never that: it wants to go on, and only its form was wrong.
+        if self.stopped and not act[3].partition("«")[2].strip(): act[3] = "«noop!»"             # (stopped before any of its program had gone out: in the history it did nothing)
         kind = "" if self.stopped else closing(act[3]); self.prose = self.prose + 1 if kind == "sentence" else 0
         if kind == "done" or self.prose == 2: act[3] = act[3].rstrip() + "\n«done!»"; self.prose = 0
         act[2] = True; self._send(); t_end = now(); body = act[3].partition("«")[2].strip(); thought = text.partition(c.mark)[0] if c.effort != "off" else ""
@@ -657,7 +660,7 @@ class Session:
             else: self.pressed = []
         if not idle and not draw: self.need, self.need_at = self.n, t_end
         if not idle or say or self.keep_waits: c.turns.append(Turn(f, say, toks, stamp, await small if small else None))   # a wait stays too (what it saw while waiting is remembered); the screenshot in it from now on small
-        if re.search(r"(^|[>«])(done|fail|answer)!", "«" + body): self.resting = True
+        if re.search(r"(^|[>«])(done|fail|answer)!", "«" + body): self.resting = not self.said          # (words that came during this answer are the next task)
         self.hold = t_end + (0 if idle else self.settle)                               # (a pause!, should one come, holds nothing up: the next picture is there in a moment anyway)
         rec = dict(start=t_turn, cached=cached, cut=c.cut, est=c.length(), n=self.n, frame=f.n if f else None, t_cap=f.t if f else None, got=f.at if f else None, v=getattr(f, "v", None), p=t_p, first=t_first, end=t_end, text=act[3], thought=thought, tokens=made, prompt=getattr(out, "prompt", 0) or len(ids), say=say, stamp=stamp, heard=heard, redo=redo, rtt=self.link.rtt())
         if self.o.get("dump", True): self.dumping.append(self.loop.run_in_executor(None, lambda r=rec, ids=ids, f=f: r.update(self._dump(ids, f))))     # (beside the loop; the session waits for it at its end)

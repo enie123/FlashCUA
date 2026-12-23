@@ -64,7 +64,7 @@ The default run directory is `live/.run`. Set `LIVE_RUN` to an absolute path for
 
 ## Run locally with ninfer
 
-[local.sh](local.sh) runs the live server on this machine and sends the model's work to a [ninfer](https://github.com/Neroued/ninfer) server that is already running. It never starts, stops or reconfigures ninfer. Input is typed text only.
+[local.sh](local.sh) runs the live server on this machine and sends the model's work to a [ninfer](https://github.com/Neroued/ninfer) server that is already running. It never starts, stops or reconfigures ninfer. Input is text: typed, or spoken with [talk.sh](#talk-to-it-on-linux).
 
 ninfer must be built from the branch `flashcua-live` of its repository. That branch adds the route `/v1/chat/serialized`, which FlashCUA needs and upstream ninfer does not have. Its other routes work as before. The server must run on the same machine as `local.sh`, because screenshots reach it through shared memory.
 
@@ -146,6 +146,38 @@ The panel reads `~/live/endpoint.json`, a private JSON object with string fields
 
 `python live/cli.py --help` lists the X11 client commands. It reads the endpoint from `LIVE_RUN` or `live/.run` and accepts `--relay`. Set `LIVE_KEY` or use the launcher's key file. For an isolated test with no cloud model or existing desktop, use `python tools/check_desktop.py` from the repository root.
 
+`run` and `batch` give each task a session of its own. `talk` keeps one session open and takes one instruction after the other. The model remembers the earlier ones. Words that arrive while it works reach it after the action in progress, so you can correct it or change its mind. `done!`, `fail!` and `answer!` end the instruction, not the session.
+
+### Talk to it on Linux
+
+[talk.sh](talk.sh) starts everything for talk mode on this machine: the live server of [local.sh](local.sh) unless one runs, a separate desktop in a window, Firefox in it, and `cli.py talk`. Ctrl-C or closing the window ends what it started. You need `Xephyr` and `openbox` (`sudo apt install xserver-xephyr openbox`) and PipeWire's `pw-record`.
+
+```bash
+live/talk.sh
+```
+
+**FlashCUA sees and controls only that window.** It works through X11, so it cannot act on a Wayland desktop. Its Firefox has a profile of its own, without your logins. The profile is kept, in `~/snap/firefox/common/flashcua` or `~/.local/share/flashcua/firefox`. Delete the folder to start afresh.
+
+Bind two keys to speak and to stop, for example in sway:
+
+```
+bindsym $mod+Shift+f exec /path/to/FlashCUA/live/talk.sh toggle
+bindsym $mod+Shift+g exec /path/to/FlashCUA/live/talk.sh stop
+```
+
+- **Speak:** the first press records, the second sends what you said, also while it works. The recording is transcribed on this machine and then deleted. It ends by itself after 300 seconds (`MAX_REC_SECS`).
+- **Stop:** nothing more is carried out, and held keys are let go. The session stays, and waits for the next instruction. Saying only "stop" does the same.
+- **Without a microphone:** type in the terminal of `talk.sh`, or use `live/talk.sh say "open the settings"`.
+
+Notifications show what was understood and how each instruction ended. After 10 seconds without anything to do, the client sends no more pictures, so an open session does not use the GPU. It starts again when you press the key. If the server goes away, the next thing you say opens a new session, without the memory of the old one.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `AUDIO_BIN` | `~/git/audio/target/release/audio` | Turns speech into text: `$AUDIO_BIN transcribe x.wav` prints the text of a 16 kHz mono recording |
+| `TALK_DISPLAY` | none | Use this X display, for example `:1`, instead of opening a window |
+| `TALK_APP` | Firefox | The command that starts in the window. Empty for nothing |
+| `TALK_SIZE` | `1280x736` | Size of the window and of the pictures, multiples of 32 |
+
 ## Context and timing
 
 This section describes the Modal profiles. The [local profile](#run-locally-with-ninfer) has other defaults. The Live engine uses a 131,072-token limit by default. The server can prefill a frame while waiting for a request. The turn loop normally waits for the client to report an applied action before using a new frame. It can proceed after a 1.5-second fallback if the acknowledgment has not arrived.
@@ -159,6 +191,6 @@ This section describes the Modal profiles. The [local profile](#run-locally-with
 
 Treat this as a research system for trusted environments. The rendezvous sends the shared key over an unencrypted TCP relay. The direct QUIC implementation does not authenticate a public server certificate. Restrict network access to trusted peers. Do not expose the controller, reload interface, or development servers to untrusted clients.
 
-The server saves session JSON with instructions, actions, timings, and by default screenshots and rendered prompts. `{"dump":false}` disables screenshot and prompt dumps for subsequent sessions. Other session records remain. The Linux client writes its own screenshots and reports. Generated HTML can contain sensitive content. Keep these files private. Only run trusted replay data, shell setup and check commands, and serialized Python inputs.
+The server saves session JSON with instructions, actions, timings, and by default screenshots and rendered prompts. `{"dump":false}` disables screenshot and prompt dumps for subsequent sessions. Other session records remain. The Linux client writes its own screenshots and reports. Talk mode keeps the words, the actions and one final screenshot in `site/cli/*-talk`, and asks the server not to save its screenshots and prompts. Generated HTML can contain sensitive content. Keep these files private. Only run trusted replay data, shell setup and check commands, and serialized Python inputs.
 
 For local review, use `python live/viewer.py PATH_TO_SESSION OUTPUT.html`. The [design notes](DESIGN.md) document historical experiments.

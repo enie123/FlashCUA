@@ -60,6 +60,8 @@ From another terminal, give the model a virtual X11 display of its own, or use `
   --xvfb 1280x736 --timeout 30
 ```
 
+To talk to it, run `live/talk.sh`. It opens a desktop in a window, and a key press sends what you say to the same session, also while it works. See [Talk to it on Linux](live/README.md#talk-to-it-on-linux).
+
 The [Live guide](live/README.md#run-locally-with-ninfer) covers settings, limits and measured latency. [Latency by stage](docs/latency.md) compares it with the original on a B300.
 
 ### Run Qwen4 on a live desktop

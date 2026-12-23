@@ -131,7 +131,74 @@ async def exercise(name, size, units, out, engine=None):
     print(f"{name} {size[0]}x{size[1]}   input {x},{y}   target {target}   cursor {cursor}   {result['status']}")
 
 
+async def talk(out):
+    """Talk mode: two instructions in one session, a stop while an action is being written, and an instruction after a pause."""
+    import cli
+    import ninfer
+    import wire
+    from collections import deque
+    from desk import Desk, Hands
+
+    lib = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / ".target")) / "release/liblivenet.so"
+    client, server = pair(lib)
+    desk = Desk(os.environ["DISPLAY"], (1280, 736))
+    hands = Hands(desk)
+    s = ninfer.Session(None, server, ninfer.Frames(None), dict(dump=False, sizes=[[1280, 736]], prime=False))
+    writing, stopped, asked = asyncio.Event(), asyncio.Event(), []
+
+    async def scripted(ids, images, budget):
+        say = s.ctx.parts(ids, images)
+        words = next(w for w in ("delta", "charlie", "bravo", "alpha") if any(isinstance(p, str) and w in p for p in say))
+        asked.append((words, images[-1][1].n))
+        k = sum(w == words for w, _ in asked)
+        act = {"alpha": "click!100,200»", "bravo": "click!300,400»", "charlie": "click!500,600»", "delta": "click!700,500»"}[words] if k == 1 else f'done!"The {words}"»'
+        for i, text in enumerate(("ok" + s.ctx.mark + "«", act)):
+            if i and words == "charlie":
+                writing.set()
+                await stopped.wait()
+            yield SimpleNamespace(outputs=[SimpleNamespace(text=text, token_ids=list(text.encode()))], finished=i == 1, num_cached_tokens=0)
+            await asyncio.sleep(0)
+
+    s._request = scripted
+    told, words = asyncio.Queue(), deque()
+    loop = asyncio.get_running_loop()
+    import threading
+    t = cli.Talk(SimpleNamespace(frames="none"), out / "talk", desk, hands, words, threading.Event(), lambda *x: loop.call_soon_threadsafe(told.put_nowait, x))
+    t.AWAKE = .5
+    service = asyncio.create_task(s.run())
+    with patch.object(wire.Net, "connect", return_value=client):
+        running = asyncio.create_task(asyncio.to_thread(t.go, "loopback", {}, float("inf")))
+        try:
+            async def next_told(): return await asyncio.wait_for(told.get(), 5)
+            assert (await next_told())[0] == "ready"
+            for name, place in (("alpha", "100,200"), ("bravo", "300,400")):
+                t.say(name)
+                assert [await next_told(), await next_told()] == [("act", "click!" + place), ("done", "The " + name)]
+                assert desk.pointer() == tuple(map(int, place.split(",")))
+            t.say("charlie")
+            await asyncio.wait_for(writing.wait(), 5)
+            t.stop()
+            while not s.stopped: await asyncio.sleep(.001)
+            stopped.set()
+            await asyncio.sleep(1)                                        # longer than AWAKE: it rests
+            assert told.empty() and desk.pointer() == (300, 400) and s.resting, (told, desk.pointer())
+            before = s.latest.n
+            t.say("delta")
+            assert [await next_told(), await next_told()] == [("act", "click!700,500"), ("done", "The delta")]
+            assert desk.pointer() == (700, 500)
+            assert next(n for w, n in asked if w == "delta") > before, "it acted on a picture from before the pause"
+        finally:
+            stopped.set()
+            t.finish("interrupted")                                      # (its thread must end, also when something above failed)
+        result = await running
+    await asyncio.wait_for(service, 5)
+    server.close()
+    assert result["errors"] == 0, result
+    print(f"talk mode   4 instructions in one session, one of them stopped   cursor {desk.pointer()}")
+
+
 async def check(out):
+    await talk(Path(out))
     for name, size, units in [
         ("qwen4", (1280, 736), (1279, 735)),
         ("inkling", (1280, 736), (1279, 735)),

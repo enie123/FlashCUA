@@ -3,6 +3,7 @@
 on it, and everything is written down. For evals: one task, or a whole dataset, each task in a session of its own.
 
   cli.py run "turn on dark mode in the settings"   [--display :1] [--timeout 300] [--out DIR]
+  cli.py talk                                       one session that stays open and takes one instruction after the other (talk.py, talk.sh: by voice)
   cli.py batch tasks.jsonl                          one task a line: {"id": ..., "task": ..., "setup": "shell", "check": "shell", "timeout": s}
   cli.py look [--save shot.png]                     a picture of the screen, as it would be sent
   cli.py act '«click!640,360>type!"hi"»'            carry out RIL here, without a server (--units 1279,735)
@@ -16,10 +17,12 @@ import html
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import threading
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -47,6 +50,7 @@ class Run:
         self.t0 = time.perf_counter(); self.wall0 = time.time(); self.ev = open(out / "events.jsonl", "w"); self.evl = threading.Lock()
         self.acts, self.order, self.acted, self.units = {}, 1, 0, None; self.over = threading.Event(); self.result = None; self.resync = False
         self.saver = ThreadPoolExecutor(2); self.rtt, self.stats = None, dict(frames=0, changed=0, bytes=0, skipped=0, steps=0, errors=0)
+        self.words = deque([task]); self.void = 0                             # words: what the user says, sent behind the next picture; void: actions up to this one are not carried out any more (Talk.stop)
         self.kick = threading.Event(); self.on_end = None                     # kick: a picture now, not at the next tick; on_end(status, text): the moment it has ended
 
     def ms(self, t=None): return ((time.perf_counter() if t is None else t) - self.t0) * 1e3
@@ -74,10 +78,7 @@ class Run:
                 continue
             try: d = json.loads(data)
             except ValueError: self.log("server", raw=data[:200].hex()); continue
-            if "pong" in d:
-                rtt = t - d["pong"]
-                if self.rtt is None or rtt < self.rtt: self.rtt = rtt; self.link.send(wire.CTRL, wire.ctrl(clock=time.time() * 1e3 - self.ms(), offset=d["at"] - (t + d["pong"]) / 2, rtt=rtt))
-                self.log("pong", rtt=round(rtt, 2))
+            if "pong" in d: self.pong(d, t)
             elif "units" in d:
                 self.units = d["units"]; self.log("units", units=d["units"])
                 if self.hands: self.hands.units = tuple(float(x) for x in d["units"])
@@ -87,11 +88,16 @@ class Run:
             elif "error" in d: self.log("server", **d); self.finish("server error", d["error"])
             else: self.log("server", **d)
 
+    def pong(self, d, t):
+        rtt = t - d["pong"]
+        if self.rtt is None or rtt < self.rtt: self.rtt = rtt; self.link.send(wire.CTRL, wire.ctrl(clock=time.time() * 1e3 - self.ms(), offset=d["at"] - (t + d["pong"]) / 2, rtt=rtt))
+        self.log("pong", rtt=round(rtt, 2))
+
     def on_act(self, n, frame, fin, text, t):
         """The whole text so far of action n (each message repeats it): its new steps to the hands; once it and those before it are final and carried out, it counts."""
         if n < self.order: return
         a = self.acts.get(n)
-        if a is None: a = self.acts[n] = dict(reader=Reader(), used=0, final=False, bad=False, frame=frame, first=t, text="", steps=[])
+        if a is None: a = self.acts[n] = dict(reader=Reader(), used=0, final=False, bad=n <= self.void, frame=frame, first=t, text="", steps=[])
         if len(text) > a["used"]:
             new = a["reader"].feed(text[a["used"]:]); a["used"] = len(text); a["text"] = text
             for s in new:
@@ -145,9 +151,10 @@ class Run:
         """The task, on a session open() has set up: the pictures go up from now on."""
         if self.units and self.hands: self.hands.units = tuple(float(x) for x in self.units)
         self.log("start", task=self.task, display=self.desk.name, screen=[self.desk.W, self.desk.H], size=list(self.desk.size), wall=time.time())
-        W, H = self.desk.size; n, prev, base, nxt, said = 0, None, wire.NONE, time.perf_counter(), False; end = time.perf_counter() + timeout      # (the time allowed starts now)
+        W, H = self.desk.size; n, prev, base, nxt = 0, None, wire.NONE, time.perf_counter(); end = time.perf_counter() + timeout      # (the time allowed starts now)
         try:
             while not self.over.is_set():
+                if self.rest(): nxt = time.perf_counter(); continue
                 if not self.kick.wait(max(0, nxt - time.perf_counter())): nxt += .1     # (kicked: a picture at once, the ticks keep their time)
                 self.kick.clear()
                 if time.perf_counter() > end: self.finish("timeout"); break
@@ -169,9 +176,13 @@ class Run:
                 elif self.a.frames == "all": self.saver.submit(self.save, n, cur)
                 prev, base, n = cur, n, n + 1
                 if n % 20 == 0: self.link.send(wire.CTRL, wire.ctrl(ping=self.ms()))
-                if not said: said = True; self.link.send(wire.SAY, wire.say(self.ms(), self.task)); self.log("say", text=self.task)
+                while self.words: text = self.words.popleft(); self.link.send(wire.SAY, wire.say(self.ms(), text)); self.log("say", text=text)
         except KeyboardInterrupt: self.finish("interrupted")
         return self.close()
+
+    def rest(self):
+        """True after a pause in which no pictures were taken (Talk)."""
+        return False
 
     def save(self, n, pixels):
         from PIL import Image
@@ -193,6 +204,64 @@ class Run:
         r = dict(task=self.task, **(self.result or dict(status="?")), seconds=round(self.ms() / 1e3, 2), started=time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.wall0)),
                  rtt=self.rtt, units=self.units, screen=[self.desk.W, self.desk.H], size=list(self.desk.size), **self.stats, dir=str(self.out))
         (self.out / "run.json").write_text(json.dumps(r, indent=1)); report(self.out, r); return r
+
+
+class Talk(Run):
+    """One session that stays open: what the user says goes to it at any time, also while it works. done!, fail! and answer! end an instruction, not the session.
+    words, kick: shared with whoever takes in what the user says (cmd_talk), and kept when a session is lost; tell(kind, text): something for the user to see."""
+    AWAKE = 10                                                                            # s; with nothing said and nothing done for so long, no more pictures: at rest the screen costs nothing
+
+    def __init__(self, a, out, desk, hands, words, kick, tell):
+        super().__init__(a, "talk", out, desk, hands)
+        self.words, self.kick, self.tell = words, kick, tell; self.active = time.perf_counter(); self.guard = threading.Lock(); self.halt = None      # halt: the ping behind a stop that has not come back yet
+
+    def open(self, relay, options):
+        ok = super().open(relay, options)
+        if ok: self.tell("ready", 'Say or type what to do. "Stop" stops it.')
+        return ok
+
+    def play(self, timeout):
+        try: return super().play(timeout)
+        except Exception as e: self.finish("no desktop", f"{self.desk.name}: {e!r}"[:300]); return self.close()
+
+    def wake(self): self.active = time.perf_counter(); self.kick.set()
+
+    def say(self, text): self.halt = None; self.words.append(text); self.wake()
+
+    def rest(self):
+        if self.words or time.perf_counter() - self.active < self.AWAKE: return False
+        self.log("rest"); self.kick.wait(); self.active = time.perf_counter(); return True
+
+    def stop(self):
+        """Nothing more of what was asked is carried out, and what is held down is let go. The session stays."""
+        with self.guard:
+            self.hands.drop(); self.log("stop"); last = self.order - 1
+            for k, a in list(self.acts.items()):
+                a["bad"] = True
+                if k <= last: self.acts.pop(k, None)
+            if hasattr(self, "link") and not self.over.is_set():
+                self.halt = self.ms(); self.link.send(wire.CTRL, wire.ctrl(stop=True)); self.link.send(wire.CTRL, wire.ctrl(ping=self.halt))
+        def settled(done): self.acted = max(self.acted, last); self.wake()                # (their own marks were dropped with them)
+        self.hands.run(("event", "noop", [], []), settled)
+
+    def pong(self, d, t):
+        super().pong(d, t)
+        if d["pong"] == self.halt: self.halt = None                                       # (the server knows of the stop: what comes from now on was asked for later)
+
+    def on_act(self, n, frame, fin, text, t):
+        self.active = time.perf_counter()
+        with self.guard:
+            if self.halt is not None: self.void = max(self.void, n)
+            super().on_act(n, frame, fin, text, t)
+
+    def carried(self, k, done):
+        a = self.acts.get(k) or {}; text = a.get("text", "").partition("«")[2].rstrip("»")
+        if text and not a["bad"] and not text.startswith(("noop!", *(e + "!" for e in ENDINGS))): self.tell("act", text)
+        super().carried(k, done)
+
+    def finish(self, status, text=""):
+        if status in ENDINGS: self.log("ended", status=status, text=text); self.tell(status, text); return
+        super().finish(status, text); self.kick.set()
 
 
 # ---- the page of a run
@@ -297,6 +366,47 @@ def cmd_run(a):
     r = one(a, a.task, out, desk, hands, options, a.timeout, endpoint(a)); sys.exit(0 if r["status"] == "done" else 1)
 
 
+def cmd_talk(a):
+    import talk
+    options, desk, hands = setup_env(a); options = {"dump": False, **options}; relay = endpoint(a); root = Path(a.out) if a.out else ROOT / "site/cli" / f"{time.strftime('%Y%m%d-%H%M%S')}-talk"
+    words, kick, now = deque(), threading.Event(), [None]                                 # now: the session that is open
+    def tell(kind, text):
+        line = {"act": f"    {text}", "say": f"you: {text}"}.get(kind) or f"{kind}: {text}".rstrip(": "); print(line[:400], flush=True)
+        if a.notify and kind not in ("act", "say"): talk.notify(kind, text)
+    def take(m):
+        """What the user wants, from the socket or typed here."""
+        text = " ".join(str(m.get("say") or "").split()); s = now[0]
+        if m.get("stop") or talk.STOP.fullmatch(text):
+            words.clear()
+            if s: s.stop()
+            tell("stopped", "")
+        elif text:
+            tell("say", text)
+            if s: s.say(text)
+            else: words.append(text); kick.set()
+        elif m.get("listen"): (s.wake if s else kick.set)()                               # (the user starts to speak: pictures again, so that the newest is read before the words come)
+    def typed():
+        for line in sys.stdin: take({"say": line})
+    def quit(*_):
+        for s in ends: signal.signal(s, signal.SIG_IGN)
+        raise KeyboardInterrupt
+    ends = (signal.SIGTERM, signal.SIGHUP); k = 0                                         # (HUP: its terminal was closed; what is held down must still be let go)
+    for s in ends: signal.signal(s, quit)
+    with talk.serve(take):
+        if sys.stdin.isatty(): threading.Thread(target=typed, daemon=True).start()
+        try:
+            while True:
+                k += 1; now[0] = Talk(a, root / str(k), desk, hands, words, kick, tell); r = now[0].go(relay, options, float("inf")); now[0] = None
+                if r["status"] == "interrupted": break
+                opened = r["status"] not in ("no server", "no session")
+                if r["status"] == "no desktop" or (k == 1 and not opened): sys.exit(f"{r['status']}: {r['text']}")
+                if not opened: words.clear()                                              # (no surprise later: an instruction that finds no server is dropped, and the user is told)
+                kick.clear(); tell(r["status"], (r["text"] + ". " if r["text"] else "") + ("The next thing you say starts a new session." if opened else "Nothing was sent. Say it again when the server runs."))
+                if not words: kick.wait()                                                 # (what was said while a session ended is kept for the next)
+        except KeyboardInterrupt: hands.drop()
+    print(f"Logs: {root}")
+
+
 def shell(cmd, env, cwd, timeout):
     """-> (exit code, what it printed); a command that runs too long is killed and counts as failed"""
     try: c = subprocess.run(cmd, shell=True, env=env, cwd=cwd, capture_output=True, text=True, timeout=timeout); return c.returncode, c.stdout + c.stderr
@@ -362,14 +472,16 @@ def main():
     def common(p):
         p.add_argument("--display", default=None, help="X display (default $DISPLAY)"); p.add_argument("--xvfb", metavar="WxH", help="start a virtual display of this size for the run (Xvfb)"); p.add_argument("--size", default="1280x736", help="pictures sent, WxH, multiples of 32")
         p.add_argument("--cmd", default="ctrl", choices=["ctrl", "super"], help="what cmd! means here"); p.add_argument("--typing-ms", type=float, default=1.0, help="ms between typed characters")
-    for name in ("run", "batch"):
-        p = sub.add_parser(name); p.add_argument("task" if name == "run" else "file"); common(p)
-        p.add_argument("--relay"); p.add_argument("--timeout", type=float, default=300); p.add_argument("--out", help="the run's folder" + ("; an earlier batch's: the tasks in its results.jsonl are not run again" if name == "batch" else "")); p.add_argument("--frames", default="changed", choices=["changed", "all", "none"])
+    for name in ("run", "batch", "talk"):
+        p = sub.add_parser(name); common(p)
+        if name == "talk": p.add_argument("--notify", action="store_true", help="also show how each instruction ended as a desktop notification")
+        else: p.add_argument("task" if name == "run" else "file"); p.add_argument("--timeout", type=float, default=300)
+        p.add_argument("--relay"); p.add_argument("--out", help="the run's folder" + ("; an earlier batch's: the tasks in its results.jsonl are not run again" if name == "batch" else "")); p.add_argument("--frames", default="none" if name == "talk" else "changed", choices=["changed", "all", "none"])
         p.add_argument("--machine", default="an Ubuntu Linux computer", help="what the prompt calls the machine ({MACHINE}); empty: the server's"); p.add_argument("--options", help="JSON: more session options for the server")
         if name == "batch": p.add_argument("--only", help="ids, comma separated"); p.add_argument("--setup-timeout", type=float, default=300); p.add_argument("--settle", type=float, default=1.0, help="s after setup")
     p = sub.add_parser("look"); common(p); p.add_argument("--save")
     p = sub.add_parser("act"); common(p); p.add_argument("program"); p.add_argument("--units", default="1279,735")
-    a = ap.parse_args(); {"run": cmd_run, "batch": cmd_batch, "look": cmd_look, "act": cmd_act}[a.command](a)
+    a = ap.parse_args(); {"run": cmd_run, "talk": cmd_talk, "batch": cmd_batch, "look": cmd_look, "act": cmd_act}[a.command](a)
 
 
 if __name__ == "__main__":

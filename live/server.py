@@ -141,6 +141,7 @@ async def main(run, argv):
                 s.closed = True; s.wake.set()
             over = asyncio.create_task(newest())
             try: await s.run()
+            except asyncio.CancelledError: link.close(); raise                         # (the server is stopped: the client need not wait for the time-out)
             except Exception as e:
                 import traceback; traceback.print_exc(); s.closed = True
                 with contextlib.suppress(ConnectionError): link.send(wire.LOG, wire.ctrl(error=f"the session failed: {e}"[:500]))
