@@ -3,6 +3,7 @@ import io
 import json
 import os
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -172,16 +173,23 @@ class SocketTest(Scratch):
         for x in ("stop the music", "don't stop", "", "non-stop"): self.assertFalse(talk.STOP.fullmatch(x), x)
 
 
+def wav(text, rate=16000):
+    """The header of a recording, and the words where the sound would be."""
+    b = text.encode(); return b"RIFF" + struct.pack("<I", 36 + len(b)) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, rate, rate * 2, 2, 16) + b"data" + struct.pack("<I", len(b)) + b
+
+
 class ScriptTest(Scratch):
-    """talk.sh with a recorder that writes what it is told, and a transcriber that prints the recording."""
+    """talk.sh with a recorder that writes what it is told, and a transcriber that prints what follows the header."""
     def setUp(self):
         super().setUp(); self.bin = self.dir / "bin"; self.bin.mkdir()
-        for name, text in dict(audio='[ "$1" = transcribe ] && cat "$2"', **{"notify-send": f'shift 5; echo "$@" >> {self.dir}/notes'},
-                               **{"pw-record": 'for f; do :; done; trap \'printf "  Open the\\n settings.\\n" > "$f"; exit 0\' INT; : > "$f"; while :; do sleep .02; done'}).items():
+        for name, text in dict(audio='[ "$1" = transcribe ] && tail -c +45 "$2"', ffmpeg='for f; do :; done; { head -c 44 "$HEADER"; echo converted; } > "$f"', **{"notify-send": f'shift 5; echo "$@" >> {self.dir}/notes'},
+                               **{"pw-record": 'for f; do :; done; trap \'cat "$HEADER" > "$f"; exit 0\' INT TERM; : > "$f"; while :; do sleep .02; done'}).items():
             (self.bin / name).write_text("#!/bin/bash\n" + text + "\n"); (self.bin / name).chmod(0o755)
-        self.env = {**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}", "AUDIO_BIN": str(self.bin / "audio"), "XDG_RUNTIME_DIR": str(self.dir), "UFV_VENV": sys.prefix}
+        (self.dir / "header").write_bytes(wav("  Open the\n settings.\n"))
+        self.env = {**{k: v for k, v in os.environ.items() if k != "SSH_CONNECTION"}, "HEADER": str(self.dir / "header"), "PATH": f"{self.bin}:{os.environ['PATH']}", "AUDIO_BIN": str(self.bin / "audio"), "XDG_RUNTIME_DIR": str(self.dir), "UFV_VENV": sys.prefix}
 
-    def script(self, *a, **env): return subprocess.run([str(ROOT / "live/talk.sh"), *a], env={**self.env, **env}, capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)
+    def script(self, *a, input=b"", **env):
+        r = subprocess.run([str(ROOT / "live/talk.sh"), *a], env={**self.env, **env}, capture_output=True, timeout=15, input=input); r.stdout, r.stderr = r.stdout.decode(), r.stderr.decode(); return r
     def left(self): return [p.name for p in self.dir.glob("flashcua-talk*")]
 
     def test_two_presses(self):
@@ -191,6 +199,15 @@ class ScriptTest(Scratch):
             time.sleep(.1)
             r = self.script("toggle"); self.assertEqual(r.returncode, 0, r.stderr); self.assertEqual(got[1:], [{"say": "Open the settings."}]); self.assertEqual(self.left(), [])
             self.script("stop"); self.script("say", "go", "back"); self.assertEqual(got[2:], [{"stop": True}, {"say": "go back"}])
+
+    def test_a_recording_from_elsewhere(self):
+        got = []
+        with talk.serve(got.append):
+            r = self.script("hear", input=wav("Go  back.\n")); self.assertEqual((r.returncode, r.stdout), (0, "You: Go back.\n"), r.stderr)
+            self.script("hear", input=wav("x", rate=48000)); self.assertEqual(got, [{"say": "Go back."}, {"say": "converted"}])
+            r = self.script("hear", input=wav(" \n")); self.assertEqual((r.returncode, len(got)), (0, 2)); self.assertIn("No speech", r.stdout)
+            self.assertEqual(self.script("listen").returncode, 0); self.assertEqual(got[-1], {"listen": True}); self.assertEqual(self.left(), [])
+        r = self.script("hear", input=wav("Go back.")); self.assertEqual(r.returncode, 1); self.assertIn("not running", r.stdout); self.assertEqual(self.script("status").returncode, 1)
 
     def test_failures_are_told(self):
         r = self.script("toggle"); self.assertEqual(r.returncode, 1); self.assertIn("not running", (self.dir / "notes").read_text()); self.assertEqual(self.left(), [])
