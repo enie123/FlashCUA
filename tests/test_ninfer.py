@@ -107,11 +107,11 @@ class FrameTest(unittest.IsolatedAsyncioTestCase):
         f1 = await send(1, wire.NONE, wire.whole(a.tobytes()))
         f2 = await send(2, 1, delta_frame(b, a, "", "")[1])
         self.assertEqual((bytes(f1.raw), bytes(f2.raw)), (a.tobytes(), b.tobytes())); self.assertNotEqual(f1.ident, f2.ident); self.assertGreater(f2.view, f1.view)
-        f3 = await send(3, 2, b"")
-        self.assertIs(f3.raw, f2.raw, "an unchanged screen is not copied"); self.assertEqual(f3.view, f2.view)
+        f2.sent = True; f3 = await send(3, 2, b"")
+        self.assertIs(f3.raw, f2.raw, "an unchanged screen is not copied"); self.assertEqual((f3.n, f3.view, f3.ident, f3.sent), (3, f2.view, f2.ident, True))
         await send(4, 99, delta_frame(a, b, "", "")[1])
         self.assertTrue(s.lost); self.assertEqual(json.loads(s.link.messages[-1][1])["resync"], 4)
-        f5 = await send(5, wire.NONE, wire.whole(a.tobytes()))
+        f5 = await send(5, wire.NONE, wire.whole(a.tobytes())); self.assertFalse(f5.sent)
         self.assertFalse(s.lost); self.assertEqual(f5.n, 5); self.assertEqual(bytes(f5.raw), a.tobytes())
 
     async def test_pixels_are_kept_while_they_are_shown(self):
@@ -143,13 +143,13 @@ class HistoryTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([(x["id"], x["width"], x["height"]) for x in parts if isinstance(x, dict) and x["type"] == "image"], [(x.ident, x.w, x.h) for _, x in at])
                 self.assertEqual(parts[1], ninfer.MARK); self.assertLessEqual(parts.count(ninfer.MARK), 3)
                 if tail: k = len(parts) - 1 - parts[::-1].index(ninfer.MARK); self.assertEqual((parts[k - 2]["id"], parts[k - 1]), ("f50", "<|vision_end|>"))
-                self.assertEqual(ninfer.Session._dump(None, pieces, None)["asked"], decode(ids))
+                self.assertEqual(ninfer.Session._asked(None, pieces), decode(ids))
 
     async def test_long_session(self):
         """The image tokens stay below ninfer's limit, a prompt goes on from the one before it, and when it cannot, from its last mark."""
-        for w, h in ((1280, 736), (1920, 1088)):
-            s = make_session(); scripted(s); s._say(0, 0, "Play the game."); before, rewritten = None, 0
-            for n in range(130):
+        for w, h, turns, collapsed in ((1280, 736, 230, 216), (1920, 1088, 130, 120)):
+            s = make_session(); scripted(s); s._say(0, 0, "Play the game."); before, rewritten, cuts = None, 0, []
+            for n in range(turns):
                 await s.turn(frame(s, n, w, h)); ids, at, _ = s.requests[-1]; parts = s.ctx.parts(ids, at)
                 self.assertLessEqual(sum((f.w // 32) * (f.h // 32) for _, f in at), 32768)
                 self.assertEqual((at[-1][1].w, at[-1][1].h), (w, h)); self.assertLessEqual(parts.count(ninfer.MARK), 3)
@@ -158,9 +158,18 @@ class HistoryTest(unittest.IsolatedAsyncioTestCase):
                     rewritten += 1; same = next(i for i, (a, b) in enumerate(zip(clean, before)) if a != b); marks = [i - k for k, i in enumerate(i for i, p in enumerate(old) if p == ninfer.MARK)]
                     self.assertGreater(max(m for m in marks if m <= same), 0, "nothing to build on")
                     if s.ctx.cut == cut and rewritten > 1: self.assertIn(same, marks, "all that stays was marked")
+                if before and s.ctx.cut != cut: cuts.append(n)
                 before, old, cut = clean, parts, s.ctx.cut
-            self.assertEqual(rewritten, 130 // 8); self.assertEqual(len(s.requests), 130, "no requests besides the turns")
+            self.assertEqual(rewritten, turns // 8); self.assertEqual(len(s.requests), turns, "no requests besides the turns"); self.assertEqual(cuts, [collapsed], "the start of the history changes as seldom as possible")
             self.assertIn("Play the game.", written(parts))
+
+    async def test_a_rest_is_used_to_collapse(self):
+        """What a long prompt costs when its start changes is paid while nobody waits. A short history stays as it is."""
+        for turns, shown in ((100, 100), (110, 24)):
+            s = make_session(); scripted(s); s._say(0, 0, "Play the game.")
+            for n in range(turns): await s.turn(frame(s, n))
+            f = frame(s, turns); await s.prime(f); self.assertEqual(s.ctx.shown(s.ctx.cut), shown); read = s.requests[-1][0]
+            s._say(0, 0, "Again."); await s.turn(f); self.assertEqual(s.requests[-1][0][:len(read)], read, "the turn goes on from what was read")
 
     async def test_reply(self):
         s = make_session(); s._say(0, 0, "go"); said = lambda: "".join(s.ctx.turns[-1].reply)
@@ -186,9 +195,11 @@ class HistoryTest(unittest.IsolatedAsyncioTestCase):
     async def test_marks(self):
         """The newest screenshot is marked only where the request may be cancelled, or was made to be built on."""
         for options, ordinary in (({}, False), ({"constrain": False}, True), ({"words": True}, True)):
-            s = make_session(**options); scripted(s)
-            def newest(): ids, at, _ = s.requests[-1]; parts = s.ctx.parts(ids, at); return ninfer.MARK in parts[len(parts) - 1 - next(k for k, p in enumerate(reversed(parts)) if isinstance(p, dict) and p["type"] == "image"):]
-            seen = []; scripted_request = s._request; s._request = lambda *a: (s.requests.append(a), seen.append(newest()), s.requests.pop(), scripted_request(*a))[-1]
+            seen = []
+            async def generate(parts, pictures, max_tokens, *a):
+                seen.append(ninfer.MARK in parts[max(k for k, p in enumerate(parts) if isinstance(p, dict) and p["type"] == "image"):])
+                yield SimpleNamespace(outputs=[SimpleNamespace(text="so</think>«click!1,2»", token_ids=[])], finished=True, num_cached_tokens=0)
+            s = make_session(SimpleNamespace(generate=generate), **options)
             await s.prime(frame(s, 1)); self.assertTrue(seen[-1], "read ahead of its words")
             s._say(0, 0, "go"); await s.turn(frame(s, 2)); self.assertTrue(seen[-1], "more words may follow")
             await s.turn(frame(s, 3)); self.assertEqual(seen[-1], ordinary, options)
@@ -224,14 +235,14 @@ class ClientTest(unittest.IsolatedAsyncioTestCase):
     """The client over real sockets."""
 
     async def asyncSetUp(self):
-        self.asked, self.left, self.ports, self.script, self.held = [], [], [], None, {}
+        self.asked, self.left, self.ports, self.script, self.held, self.limit = [], [], [], None, {}, 262144
         app = web.Application(client_max_size=1 << 28); app.router.add_get("/v1/models", self.models); app.router.add_post(ninfer.ROUTE, self.chat)
         self.runner = web.AppRunner(app, handler_cancellation=True); await self.runner.setup(); site = web.TCPSite(self.runner, "127.0.0.1", 0); await site.start()
         self.url = "http://127.0.0.1:%d" % site._server.sockets[0].getsockname()[1]; self.engine = await ninfer.Engine(self.url + "/", "qwen", "secret").__aenter__()
 
     async def asyncTearDown(self): await self.engine.__aexit__(); await self.runner.cleanup()
 
-    async def models(self, r): return web.json_response({"data": [{"id": "qwen"}]})
+    async def models(self, r): return web.json_response({"data": [{"id": "qwen", "max_model_len": self.limit}]})
 
     async def chat(self, r):
         self.assertEqual(r.headers["Authorization"], "Bearer secret"); a = await r.json()
@@ -323,6 +334,23 @@ class ClientTest(unittest.IsolatedAsyncioTestCase):
         s = make_session(self.engine); s._say(0, 0, "Click red."); self.script = lambda n: [.2, *[x for y in self.answer("hm", "«click!1,1»") for x in (y, .05)]] if n == 0 else self.answer("ok", "«click!2,2»")
         asyncio.get_running_loop().call_later(.05, lambda: s._say(0, 0, "No, blue.")); await s.turn(frame(s, 1)); await asyncio.sleep(.05)
         self.assertEqual((len(self.asked), self.left), (2, [0])); self.assertEqual((s.log[-1]["text"], s.log[-1]["redo"]), ("«click!2,2»", 1)); self.assertIn("Click red. No, blue.", written(self.asked[1]["prompt"]))
+
+    async def test_a_busy_server_is_asked_again(self):
+        full = lambda code: web.json_response({"error": {"message": "the queue is full", "code": "server_overloaded"}}, status=code)
+        with patch.object(ninfer, "BUSY", (.01, .01)):
+            s = make_session(self.engine); s._say(0, 0, "Click."); self.script = lambda n: full(429 if n else 503) if n < 2 else self.answer("hm", "«click!1,1»")
+            await s.turn(frame(s, 1)); self.assertEqual((len(self.asked), s.log[-1]["text"]), (3, "«click!1,1»")); self.assertEqual(self.held["f1"], bytes([1, 90, 160]) * (W * H))
+            self.script = lambda n: full(429); await s.prime(frame(s, 2)); self.assertEqual(len(self.asked), 4, "reading ahead is not worth it")
+            with self.assertRaisesRegex(ninfer.NinferError, "429: the queue is full"): await s.turn(frame(s, 3))
+            self.assertEqual(len(self.asked), 7)
+
+    async def test_context_of_the_server(self):
+        await self.engine.check(); self.assertEqual(make_session(self.engine).full, session.FULL)
+        self.limit = 32768; await self.engine.check(); s = make_session(self.engine); self.script = lambda n: self.answer("hm " * 100, "«click!1,1»"); size = []
+        for n in range(80): s._say(0, 0, "Click.") if n % 9 == 0 else None; await s.turn(frame(s, n, 1920, 1088)); size.append(s.log[-1]["est"])
+        self.assertLess(max(size) + 1500, 32768); self.assertGreater(max(size), 16384)
+        self.limit = 8192
+        with self.assertRaisesRegex(ninfer.NinferError, "takes 8192 tokens.*--max-context"): await self.engine.check()
 
     async def test_stop_cancels_the_request(self):
         s = make_session(self.engine); s._say(0, 0, "Write."); e = self.event; self.script = lambda n: [e(1, reasoning_content="so"), *[x for i in range(200) for x in (e(i, reasoning_content="and "), .01)]]

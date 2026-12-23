@@ -3,8 +3,9 @@
   python tools/check_ninfer.py [--turns 60] [--size 1280x736] [--desktop] [--options '{"full_keep":4}'] [--url http://127.0.0.1:8000] [--model qwen4-35b-a3b]
 
 1. Typed text under the action grammar must not decode much slower than without it.
-2. A session on synthetic screens: a green button that jumps with every click. The history is made small and collapsed on the way. Reports
-   hits, what ninfer had to read anew, and the time from a frame's arrival to its complete action. Nothing here waits for a real screen.
+2. A session on synthetic screens: a green button that jumps with every click. The history is made small on the way. Reports hits, what ninfer
+   had to read anew, and the time from a frame's arrival to its complete action. Nothing here waits for a real screen. With --turns 230 the
+   oldest screenshots are collapsed, too: what a turn costs then grows with the session, and a shorter one does not show it.
 3. --desktop: the real client, link and a private Xvfb. The model has to click the green one of three stripes.
 
 The requests go to the server you name and compete with its other users, whose cached prompts they can push out.
@@ -63,6 +64,7 @@ async def typing(engine):
 
 
 async def play(engine, turns, options):
+    """-> the session, and how often the model did what"""
     import re
     import ninfer
     import numpy as np
@@ -88,18 +90,21 @@ async def play(engine, turns, options):
         else: misses += 1; print("  not on the button:", act, at)
         while len([x for x in s.log if "first" in x]) < turn: await asyncio.sleep(.001)
         acted = turn; s.resting = False; s._ctrl(now(), json.dumps({"did": turn, "done": now()}))
-    s.closed = True; s.wake.set(); await running
-    log = [x for x in s.log if "first" in x]; fresh = [x["prompt"] - (x["cached"] or 0) for x in log]
-    # a turn goes on from the prompt before it, unless that was the moment to make screenshots small
-    small = {i for i in range(1, len(log)) if i % s.full_keep == 0}; plain = [i for i in range(1, len(log)) if i not in small]
+    s.closed = True; s.wake.set(); await running; return s, dict(hits=hits, waits=waits, stops=stops, others=misses)
+
+
+def report(s, did):
+    log = [x for x in s.log if "first" in x]; fresh = [x["prompt"] - (x["cached"] or 0) for x in log]; turns = len(log)
+    # a turn goes on from the prompt before it, unless that was the moment to make screenshots small, or to collapse the oldest
+    cut = [i for i in range(1, turns) if log[i]["cut"] != log[i - 1]["cut"]]; small = [i for i in range(1, turns) if i % s.full_keep == 0 and i not in cut]; plain = [i for i in range(1, turns) if i not in small + cut]
     q = lambda v, p: sorted(v)[min(len(v) - 1, int(p * len(v)))]
-    print(f"session      {turns} turns: {hits} hits, {waits} waits, {stops} stops, {misses} others; the prompt grew to {max(x['prompt'] for x in log)} tokens")
-    for name, which in (("ordinary", plain), ("made small", sorted(small))):
+    print(f"session      {turns} turns: {', '.join(f'{n} {what}' for what, n in did.items())}; the prompt grew to {max(x['prompt'] for x in log)} tokens")
+    for name, which in (("ordinary", plain), ("made small", small), ("collapsed", cut)):
         if not which: continue
         f = [fresh[i] for i in which]; first = [log[i]["first"] - log[i]["got"] for i in which]; whole = [log[i]["end"] - log[i]["got"] for i in which]
-        print(f"  {name:10} {len(which):3} turns   read anew: median {statistics.median(f):.0f}, most {max(f)} tokens   frame to first token: median {statistics.median(first):.0f}, p95 {q(first, .95):.0f} ms   frame to complete action: median {statistics.median(whole):.0f}, p95 {q(whole, .95):.0f} ms")
+        print(f"  {name:10} {len(which):3} turns   read anew: median {statistics.median(f):.0f}, most {max(f)} tokens   frame to first token: median {statistics.median(first):.0f}, p95 {q(first, .95):.0f}, longest {max(first):.0f} ms   frame to complete action: median {statistics.median(whole):.0f}, p95 {q(whole, .95):.0f} ms")
     assert statistics.median(fresh[i] for i in plain) < W * H / 1024 + 280, "ninfer did not go on from the prompt before"
-    assert hits >= max(.8 * (turns - waits - stops), turns / 2), "the clicks miss the button"
+    assert did["hits"] >= max(.8 * (turns - did["waits"] - did["stops"]), turns / 2), "the clicks miss the button"
 
 
 async def main(a):
@@ -107,7 +112,7 @@ async def main(a):
     import ninfer
     W, H = map(int, a.size.split("x"))
     async with ninfer.Engine(a.url, a.model, os.environ.get("NINFER_API_KEY", "")) as engine:
-        await engine.check(); await typing(engine); await play(engine, a.turns, a.options)
+        await engine.check(); await typing(engine); report(*await play(engine, a.turns, a.options))
 
 
 async def desktop(out, url, model):

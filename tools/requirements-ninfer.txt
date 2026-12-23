@@ -4,3 +4,5 @@ pillow==13.0.0
 aiohttp==3.14.5
 python-xlib==0.33
 mss==10.2.0
+# The macOS app sends its pictures as H.265 (live/wire.py).
+av==19.1.0

@@ -22,10 +22,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "live"), str(ROOT / "tests")]
 
 
-def pair(lib):
+def pair():
     """Use ln_open over two local sockets so no public listener is needed."""
     import wire
-    net = wire.Net(str(lib))
+    net = wire.Net(str(Path(os.environ.get("CARGO_TARGET_DIR", ROOT / ".target")) / "release/liblivenet.so"))
     start = net.l.ln_open
     start.restype = C.c_void_p
     start.argtypes = [C.c_int, C.c_char_p, C.c_int]
@@ -49,8 +49,7 @@ async def exercise(name, size, units, out, engine=None):
     import wire
     from desk import Desk, Hands
 
-    lib = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / ".target")) / "release/liblivenet.so"
-    client, server = pair(lib)
+    client, server = pair()
     desk = Desk(os.environ["DISPLAY"], size)
     hands = Hands(desk)
     # A stripe at the target row and distractors immediately above and below.
@@ -87,7 +86,7 @@ async def exercise(name, size, units, out, engine=None):
         row = round(target[1] * (f.h - 1) / (desk.H - 1))
         i = (row * f.w + col) * 3
         if name == "ninfer":
-            assert s.ctx.parts(ids, images).count({"type": "image", "id": f.ident, "width": f.w, "height": f.h}) == 1
+            assert [p for p in s.ctx.parts(ids, images) if isinstance(p, dict) and p["type"] == "image"][-1] == {"type": "image", "id": f.ident, "width": f.w, "height": f.h}
             seen = f.raw[i:i + 3]
         else: seen = frames.stored[f.ident][i:i + 3]
         assert seen == colors[1].to_bytes(3, "big"), seen
@@ -139,8 +138,7 @@ async def talk(out):
     from collections import deque
     from desk import Desk, Hands
 
-    lib = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / ".target")) / "release/liblivenet.so"
-    client, server = pair(lib)
+    client, server = pair()
     desk = Desk(os.environ["DISPLAY"], (1280, 736))
     hands = Hands(desk)
     s = ninfer.Session(None, server, ninfer.Frames(None), dict(dump=False, sizes=[[1280, 736]], prime=False))

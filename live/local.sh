@@ -28,12 +28,12 @@ case "${1:-serve}" in
     RUN="$LIVE_RUN/local-$(date +%Y%m%d-%H%M%S)-$$"; mkdir "$RUN"; touch "$RUN/go"      # each start has its own folder: session logs, options.json
     [[ -z "${LIVE_OPTIONS:-}" ]] || "$PY" -c 'import json, sys; o = json.loads(sys.argv[1]); assert isinstance(o, dict); print(json.dumps(o))' "$LIVE_OPTIONS" > "$RUN/options.json"
     HOST="$LIVE_BIND"; [[ "$HOST" != 0.0.0.0 ]] || HOST=127.0.0.1
-    END="$LIVE_RUN/endpoint"
+    END="$LIVE_RUN/endpoint" OURS=""                                                     # (OURS: the file is about this server, not about another one that runs)
     "$PY" -u "$L/server.py" "$RUN" & SERVER=$!
-    trap 'kill "$SERVER" 2>/dev/null || true; wait "$SERVER" 2>/dev/null || true; [[ "$(cat "$END" 2>/dev/null)" != "$HOST:$LIVE_PORT" ]] || rm -f "$END"' EXIT
+    trap 'kill "$SERVER" 2>/dev/null || true; wait "$SERVER" 2>/dev/null || true; [[ -z "$OURS" || "$(cat "$END" 2>/dev/null)" != "$HOST:$LIVE_PORT" ]] || rm -f "$END"' EXIT
     trap 'exit 130' INT; trap 'exit 143' TERM
     until [[ -e "$RUN/ready" ]]; do kill -0 "$SERVER" 2>/dev/null || { wait "$SERVER"; exit; }; sleep .1; done
-    echo "$HOST:$LIVE_PORT" > "$END"
+    echo "$HOST:$LIVE_PORT" > "$END"; OURS=1
     echo "Serving on $HOST:$LIVE_PORT. Logs: $RUN (options.json there: settings for the next session)"
     wait "$SERVER" ;;
   *) echo "Usage: live/local.sh [setup | serve]" >&2; exit 2 ;;

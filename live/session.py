@@ -361,7 +361,9 @@ class Context:
 
     def shown(self, cut): return sum(x.frame is not None for x in self.turns[cut:])
 
-    def length(self): return len(self.head) + sum(len(x.reply) + 60 + (self.fr.template(p.w, p.h)[2].length if (p := self.pic(i)) is not None and i >= self.cut else 0) for i, x in enumerate(self.turns))
+    size = staticmethod(len)                                                                  # tokens in a piece of the prompt
+
+    def length(self): return self.size(self.head) + sum(self.size(x.reply) + 60 + (self.fr.template(p.w, p.h)[2].length if (p := self.pic(i)) is not None and i >= self.cut else 0) for i, x in enumerate(self.turns))
 
     def words_of(self, first, frame, say, stamp):
         """what follows the screenshot in its message, up to the end of what the model is given"""
@@ -424,8 +426,10 @@ class Session:
         self.pressed = []                                                                  # what keydown! and mousedown! hold down now, for the screenshots to say
         self.done_at = {}                                                                    # act -> when the Mac had carried out its last step (the Mac's clock, as a frame's capture time)
         self.need, self.need_at, self.after = 0, 0.0, bool(o.get("after_action", True))   # after_action: P waits for a frame taken after the last action was carried out
-        self._settings(); self.film, self.lost, self.have, self.resyncs = None, False, wire.NONE, 0; self.primed = -1; self.early = []; self.busy, self.held = False, None; self.view = 0
+        self.failed = None; self._set_up(); self.film, self.lost, self.have, self.resyncs = None, False, wire.NONE, 0; self.primed = -1; self.early = []; self.busy, self.held = False, None; self.view = 0
         self.sentences = []; threading.Thread(target=self._receive, daemon=True).start()
+
+    def _set_up(self): self._settings(); self.link.send(wire.LOG, wire.ctrl(units=self.units))      # (the client starts when it has the units)
 
     def _settings(self):
         # Options can change within a session. Preserve the history and its
@@ -441,7 +445,7 @@ class Session:
         s = s.replace("{FORM}", WORDS if self.words else PLAIN).replace("{TIME}", timing_hint if self.timing else UNTIMED).replace("{MACHINE}", o.get("machine", "a Mac"))
         # Qwen's default prompt names a 1280x720 screen. Its existing Mac mapping
         # uses the 1280x736 frame. Inkling uses frame pixels and DeepSeek uses 0..999.
-        W, H = o.get("units", [1000, 1000] if G or D else list(o["sizes"][0]) if I and o.get("sizes") else [1280, 736] if I else [1280, 720]); self.units = (W - 1, (735 if H == 720 and not (I or D) else H - 1)); self.link.send(wire.LOG, wire.ctrl(units=self.units))
+        W, H = o.get("units", [1000, 1000] if G or D else list(o["sizes"][0]) if I and o.get("sizes") else [1280, 736] if I else [1280, 720]); self.units = (W - 1, (735 if H == 720 and not (I or D) else H - 1))
         if D: s = s.replace("* The screen's resolution is {SIZE}.\n", "").replace("* Earlier screenshots in the conversation are kept smaller, to save space; the newest one is always full size, and coordinates always refer to it.",
                                 "* Only the newest screenshot is shown; the earlier ones are collapsed. Coordinates always refer to the newest one.").replace("{COORDINATES}", POINTS)
         self.ctx.calls = bool(D and o.get("calls"))
@@ -527,12 +531,14 @@ class Session:
         import json
         m = json.loads(b)
         if "ping" in m: self.link.send(wire.LOG, wire.ctrl(pong=m["ping"], at=now()))
-        if "stop" in m: self.resting = True; self.said.clear(); self.stopped = True; self.pressed = []     # (the Mac lets go of everything held and takes the drawings away)
+        if "stop" in m: self.resting = True; self.said.clear(); self.sentences.clear(); self.stopped = True; self.pressed = []     # (the Mac lets go of everything held and takes the drawings away)
         if "after_action" in m: self.after = bool(m["after_action"])
         if "error" in m: self.errors.setdefault(m["act"], []).append(m["error"])
         if "clock" in m or "did" in m: self.log.append(dict(m, at=now()))             # the Mac's clocks, and when it carried out each step (viewer.py)
         if "did" in m and "done" in m: self.done_at[int(m["did"])] = max(float(m["done"]), self.done_at.get(int(m["did"]), 0.0)); [self.done_at.pop(k) for k in [k for k in self.done_at if k < int(m["did"]) - 8]]
-        if "options" in m: self.o.update(m["options"]); self._settings()
+        if "options" in m:
+            try: self.o.update(m["options"]); self._set_up()
+            except Exception as e: self.failed = e; self.closed = True                      # (run() passes it on: options it cannot work with)
         if "settle_ms" in m: self.settle = float(m["settle_ms"])
         self.wake.set()
 
@@ -557,6 +563,7 @@ class Session:
             finally: self.busy = False; self._see(); self.last_end = now()
             await self.shrink_ahead()
             await self.prepare()
+        if self.failed: raise self.failed
 
     def stamp(self, f):
         """When the screenshot was taken, counted from the moment the last action had been carried out on the Mac."""
@@ -629,11 +636,11 @@ class Session:
             t_p = now(); stamp = self.stamp(f); ids, at, _ = c.prompt(len(c.turns), c.cut, f, say, stamp); gen = self._request(ids, at, int(self.o.get("max_tokens", 1500))); text, toks, t_first, again = "", [], 0, False
             async for out in gen:
                 if not t_first:
-                    if self.said: say = " ".join([say, *self.said]).strip(); heard += self.sentences; self.said.clear(); self.sentences.clear(); self.stopped = False; again = True; break
+                    if self.said and not self.stopped: say = " ".join([say, *self.said]).strip(); heard += self.sentences; self.said.clear(); self.sentences.clear(); again = True; break
                     t_first = now(); cached = getattr(out, "num_cached_tokens", None); self.n += 1; self.acts.append([self.n, f.n if f else self.used, False, c.lead]); act = self.acts[-1]; del self.acts[:-4]
                 if self.stopped: break                                                       # (a stop: what the model writes from here on goes nowhere)
                 o = out.outputs[0]; text += o.text; toks.extend(o.token_ids); act[3], ends = program((lambda t: ds_calls(t, out.finished) if getattr(c, "calls", False) else ds_points(re.sub(r"^«+", "«", t)) if c.format == "deepseek" else t)(c.lead + text if c.effort == "off" else text.partition(c.mark)[2]), out.finished, self.one)
-                act[2] = out.finished; self._send()
+                act[2] = out.finished or ends; self._send()
                 if ends: break
             await gen.aclose()
             if not again: break
@@ -672,13 +679,16 @@ class Session:
         W, H = self.small; im = Image.frombytes("RGB", (f.w, f.h), bytes(f.raw) if f.raw is not None else px.cpu().numpy().tobytes()).resize((W, H), Image.BILINEAR, reducing_gap=2.0)
         b = bytearray(im.tobytes()); return dataclasses.replace(f, w=W, h=H, ident=f.ident + "-s", item=self.frames.item(W, H, b), sent=False, raw=b if f.raw is not None else None)
 
+    def _asked(self, ids):
+        import numpy as np
+        pad = self.ctx.pad; a = np.asarray(ids); keep = np.ones(len(a), bool); keep[1:] = ~((a[1:] == pad) & (a[:-1] == pad))
+        return DUMP_TOK[id(self.ctx.tok)].decode(a[keep].tolist())
+
     def _dump(self, ids, f):
         """For looking into it: the prompt as text and the newest screenshot as the model gets them."""
         import base64, io
         from PIL import Image
-        import numpy as np
-        pad = self.ctx.pad; a = np.asarray(ids); keep = np.ones(len(a), bool); keep[1:] = ~((a[1:] == pad) & (a[:-1] == pad))
-        d = dict(asked=DUMP_TOK[id(self.ctx.tok)].decode(a[keep].tolist()))
+        d = dict(asked=self._asked(ids))
         if f is not None: b = io.BytesIO(); px = bytes(f.raw) if f.raw is not None else f.item["pixel_values"].data.cpu().numpy().tobytes(); Image.frombytes("RGB", (f.w, f.h), px).save(b, "JPEG", quality=80); d["jpg"] = base64.b64encode(b.getvalue()).decode()
         return d
 
@@ -716,7 +726,7 @@ class Session:
 
     async def prepare(self):
         c = self.ctx; shown = c.shown(c.cut); left = self.keep[1] - shown                     # (turns until the collapse)
-        if shown <= self.keep[1] - self.keep[0] or self.said: return
+        if not self.o.get("prepare", True) or shown <= self.keep[1] - self.keep[0] or self.said: return
         if self.fresh(self.latest): return                              # a frame is waiting: later (what is not ready at the cut, the turn reads itself)
         # where the cut will be then
         k, cut = 0, c.cut

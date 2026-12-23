@@ -10,7 +10,6 @@ import argparse
 import asyncio
 import contextlib
 import importlib.util
-import io
 import json
 import os
 import re
@@ -37,18 +36,14 @@ def logged(path, start):
 
 
 async def play(a, client, patches):
-    """One session of check_ninfer.py -> what it printed, and the session's log of turns"""
+    """One session of check_ninfer.py -> what the model did, and the session's log of turns"""
     import check_ninfer
-    import session
     from unittest.mock import patch
-    logs, run = [], session.Session.run
-    async def kept(self): logs.append(self); await run(self)
-    out = io.StringIO()
-    with patch.object(session.Session, "run", kept), contextlib.ExitStack() as stack:
+    with contextlib.ExitStack() as stack:
         for owner, name, value in patches: stack.enter_context(patch.object(owner, name, value))
         async with client.Engine(a.url, a.model, os.environ.get("NINFER_API_KEY", "")) as engine:
-            with contextlib.redirect_stdout(out), contextlib.suppress(AssertionError): await check_ninfer.play(engine, a.turns, {})
-    return out.getvalue(), [x for x in logs[-1].log if "first" in x]
+            s, did = await check_ninfer.play(engine, a.turns, {})
+    return did, [x for x in s.log if "first" in x]
 
 
 async def main(a):
@@ -64,7 +59,7 @@ async def main(a):
             if d.get("reasoning_content") or d.get("content"): x.setdefault("text", now()); x["last"] = now()
             if m.get("timings"): x["made"] = m["timings"]["predicted_n"]
             yield m
-    start = os.path.getsize(a.log); said, log = await play(a, client, [(client.Engine, "_post", _post), (client.Engine, "_events", staticmethod(_events))]); await asyncio.sleep(.3); server = logged(a.log, start)[1]
+    start = os.path.getsize(a.log); did, log = await play(a, client, [(client.Engine, "_post", _post), (client.Engine, "_events", staticmethod(_events))]); await asyncio.sleep(.3); server = logged(a.log, start)[1]
     if not len(log) == len(sent) == len(server): sys.exit(f"{len(log)} turns, {len(sent)} requests and {len(server)} log entries do not match. Run it again.")
 
     def counters():
@@ -74,12 +69,12 @@ async def main(a):
     await play(a, client, [(client.Session, "turn", counted), (client.Engine, "_post", _post)]); await asyncio.sleep(.3)
     if logged(a.log, start)[0] != len(sent): sys.exit("Another user's request came in between. Run it again.")
 
-    late = [i for i in range(a.turns // 2, a.turns) if i % 8]; med = lambda f, turns=late: statistics.median(map(f, turns))                    # (a turn that makes screenshots small reads more)
+    late = [i for i in range(a.turns // 2, a.turns) if i % client.DEFAULTS["full_keep"]]; med = lambda f, turns=late: statistics.median(map(f, turns))                    # (a turn that makes screenshots small reads more)
     vision, prefill = (med(lambda i: spans[i][k] - spans[i - 1][k], [i for i in late if i < len(spans)]) for k in (0, 1))
     row = dict(prepare_request=med(lambda i: sent[i]["sent"] - log[i]["got"]), send_and_return=med(lambda i: sent[i]["text"] - sent[i]["sent"] - server[i][1]), prepare_in_ninfer=med(lambda i: server[i][0]),
                schedule=med(lambda i: server[i][1] - server[i][0]) - vision - prefill, vision=vision, prefill=prefill, first_token=med(lambda i: sent[i]["text"] - log[i]["got"]),
                answer=med(lambda i: sent[i]["last"] - sent[i]["text"]), answer_tokens=med(lambda i: sent[i]["made"]), complete=med(lambda i: log[i]["end"] - log[i]["got"]), body_kB=med(lambda i: sent[i]["size"]) / 1e3)
-    print(f"{a.size} {Path(a.client).name}: {re.search(r'turns: (.*?);', said)[1]}"); print("  " + "  ".join(f"{k} {v:.1f}" for k, v in row.items()))
+    print(f"{a.size} {Path(a.client).name}: {', '.join(f'{n} {what}' for what, n in did.items())}"); print("  " + "  ".join(f"{k} {v:.1f}" for k, v in row.items()))
 
 
 if __name__ == "__main__":

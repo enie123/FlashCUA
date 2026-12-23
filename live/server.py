@@ -8,7 +8,6 @@ import importlib
 import json
 import os
 import queue
-import signal
 import sys
 import threading
 import time
@@ -30,8 +29,7 @@ def options(run):  # settings can change between sessions without a restart
 async def engine_client(argv):
     if LOCAL:
         import ninfer
-        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)     # (how local.sh stops it: no screenshot may stay in shared memory)
-        async with ninfer.Engine(os.environ.get("NINFER_URL", "http://127.0.0.1:8000"), os.environ.get("NINFER_MODEL", "qwen4-35b-a3b"), os.environ.get("NINFER_API_KEY", "")) as engine: await engine.check(); yield engine
+        async with ninfer.client() as engine: yield engine
         return
     from vllm.engine.arg_utils import AsyncEngineArgs
     from vllm.entrypoints.launchers.api_server.entry import build_async_engine_client_from_engine_args
@@ -53,6 +51,12 @@ def reload():
     importlib.reload(wire); importlib.reload(session)
     if LOCAL: importlib.reload(profile())
     return profile()
+
+
+def failed(link, e):
+    """The client is told why, and the server's log has the whole of it."""
+    import traceback; traceback.print_exc()
+    with contextlib.suppress(ConnectionError): link.send(wire.LOG, wire.ctrl(error=f"the session failed: {e}"[:500]))
 
 
 async def warm(engine, frames, session, sizes, steps=12):
@@ -131,10 +135,7 @@ async def main(run, argv):
             except queue.Empty: await ears_up(); await asyncio.sleep(.02); continue
             k += 1; session = reload(); o = options(run); print(f"session {k}: round trip {link.rtt():.1f} ms, options {o}", flush=True); frames.__class__ = session.Frames
             try: s = session.Session(engine, link, frames, o)
-            except Exception as e:                                                     # (options it cannot work with: the next session may have better ones)
-                import traceback; traceback.print_exc()
-                with contextlib.suppress(ConnectionError): link.send(wire.LOG, wire.ctrl(error=f"the session failed: {e}"[:500]))
-                await asyncio.sleep(.5); link.close(); continue
+            except Exception as e: failed(link, e); await asyncio.sleep(.5); link.close(); continue      # (options it cannot work with: the next session may have better ones)
             ears = await hear(run, s); beat = asyncio.create_task(touch(run / "active"))
             async def newest():                                                        # a new connection (it knows the key) takes over: the old one may be dead without having said so
                 while links.empty() and not s.closed: await asyncio.sleep(.02)
@@ -142,9 +143,7 @@ async def main(run, argv):
             over = asyncio.create_task(newest())
             try: await s.run()
             except asyncio.CancelledError: link.close(); raise                         # (the server is stopped: the client need not wait for the time-out)
-            except Exception as e:
-                import traceback; traceback.print_exc(); s.closed = True
-                with contextlib.suppress(ConnectionError): link.send(wire.LOG, wire.ctrl(error=f"the session failed: {e}"[:500]))
+            except Exception as e: failed(link, e); s.closed = True
             beat.cancel(); over.cancel()
             if ears: ears.cancel()
             if s.dumping: await asyncio.gather(*s.dumping, return_exceptions=True)
@@ -161,6 +160,3 @@ async def main(run, argv):
 if __name__ == "__main__":
     try: asyncio.run(main(Path(sys.argv[1]), sys.argv[2:]))
     except (KeyboardInterrupt, asyncio.CancelledError): pass
-    except Exception as e:
-        if type(e).__name__ == "NinferError": sys.exit(str(e))                           # (says all there is to say: no server there, another model, a refused request)
-        raise

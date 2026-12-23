@@ -68,12 +68,14 @@ The default run directory is `live/.run`. Set `LIVE_RUN` to an absolute path for
 
 ninfer must be built from the branch `flashcua-live` of its repository. That branch adds the route `/v1/chat/serialized`, which FlashCUA needs and upstream ninfer does not have. Its other routes work as before. The server must run on the same machine as `local.sh`, because screenshots reach it through shared memory.
 
-ninfer must serve Qwen4-35B-A3B with vision. Turn on speculative decoding there, for example with `--spec dflash2 --draft-tokens 7`. Then run:
+ninfer must serve Qwen4-35B-A3B with vision. Turn on speculative decoding there, for example with `--spec dflash2 --draft-tokens 7`. Give it a context of 128,000 tokens or more (`--max-context 131072`): its default of 8,192 is too small, and with less the session forgets earlier. Below 16,384 the launcher refuses to start. Then run:
 
 ```bash
 live/local.sh setup
 live/local.sh
 ```
+
+Run `setup` again after an update that changes [requirements-ninfer.txt](../tools/requirements-ninfer.txt).
 
 The launcher writes the endpoint and key that the Linux client reads, and removes the endpoint when it stops. Each start keeps its session logs in its own `live/.run/local-*` folder. Edits to the session code and to `options.json` in that folder apply to the next session.
 
@@ -89,7 +91,8 @@ The launcher writes the endpoint and key that the Linux client reads, and remove
 - **The session writes the prompt, and ninfer tokenizes it.** A request is a list of text pieces, the tokens of earlier answers, and screenshots by name. It has the same layout as the Modal profile's prompt.
 - **Screenshots go to ninfer once, as raw pixels.** They pass through a file in `/dev/shm` that only your user can read. Later requests only name them. If ninfer has dropped one from its cache, it answers `missing_image` and the session sends the pixels again.
 - **A grammar limits each answer to one valid RIL event.** It replaces the ban on `<tool_call>`, which ninfer does not accept. `{"constrain":false}` turns it off.
-- **The history is shorter.** ninfer takes at most 32,768 image tokens in a prompt. Screenshots become small in batches of 8 (`full_keep`), and `keep` is `[24,48]`.
+- **The history is shorter.** ninfer takes at most 32,768 image tokens in a prompt. Screenshots become small in batches of 8 (`full_keep`). When the small ones reach the limit, all but 24 are collapsed to text. That is after about 210 screenshots at 1280×736 and 120 at 1920×1088. `keep` sets both numbers by hand.
+- **Collapsing waits for a rest.** It changes the start of the history, so ninfer has to read the whole prompt again. In a long session that takes up to two seconds. Once half of the limit is reached, the session does it as soon as it has nothing to do. Only a task of more than about 100 steps can meet it while it works.
 - **Nothing is prepared ahead.** `ahead`, `shrink_ahead` and `prepare` are off, because ninfer keeps its state at cache marks in the prompt. While idle, a changed screen is read at most twice a second.
 
 **Run ninfer with `--kv-dtype k8v4` or `fp8`, not `nvfp4`.** The format decides how much context fits in the same memory, and can cost clicks. Turns take equally long with all three. This is the share of answers that hit a button on the same synthetic screens, in 4 to 8 sessions (240 to 480 answers) per cell:
@@ -108,7 +111,7 @@ The launcher writes the endpoint and key that the Linux client reads, and remove
 
 No single cell differs reliably. Over all sessions `k8v4` equals `fp8`, and `nvfp4` loses about 3 points at 1920×1088. FlashCUA itself does not need a larger cache: ninfer's limit of 32,768 image tokens in a prompt is reached first.
 
-The ninfer server can be shared. Its other users then compete for request slots, and FlashCUA's prompts can push theirs out of the cache.
+The ninfer server can be shared. Its other users then compete for request slots, and FlashCUA's prompts can push theirs out of the cache. When its queue is full, a turn is tried again for about 8 seconds before the session ends.
 
 **Measured latency.** These figures come from four 60-turn sessions of [check_ninfer.py](../tools/check_ninfer.py) on an RTX 5090 (DFlash2, 7 draft tokens, 1280×736, low effort, otherwise idle). They leave out screen capture, transport and the click itself.
 
@@ -117,8 +120,9 @@ The ninfer server can be shared. Its other users then compete for request slots,
 | To the first token, ordinary turn | 73–76 ms |
 | To the complete click, ordinary turn | 107–134 ms, depending on how much the model thinks |
 | To the first token, when a batch of screenshots becomes small | 148–197 ms |
+| To the first token, when the oldest screenshots are collapsed (once per session, at turn 216 of three 300-turn sessions) | 709–774 ms |
 
-About 67 ms of the first figure is the GPU: 34 ms for the vision model and 33 ms for prefill. Everything else takes 7 to 9 ms and does not grow with the session. In three sessions sent as messages with JPEG images to the same server, the first token took 100–106 ms. [Latency by stage](../docs/latency.md) breaks this down and compares it with the original system. Text that arrives before the first token restarts the turn. That usually adds about 100 ms, and up to about 370 ms when ninfer has to continue from an older mark.
+About 67 ms of the first figure is the GPU: 34 ms for the vision model and 33 ms for prefill. Everything else takes 7 to 9 ms. An ordinary turn does not get slower as the session grows. Collapsing does, because it reads the whole prompt again. In three sessions sent as messages with JPEG images to the same server, the first token took 100–106 ms. [Latency by stage](../docs/latency.md) breaks this down and compares it with the original system. Text that arrives before the first token restarts the turn. That usually adds about 100 ms, and up to about 370 ms when ninfer has to continue from an older mark.
 
 ## Clients
 
@@ -148,6 +152,28 @@ The panel reads `~/live/endpoint.json`, a private JSON object with string fields
 
 `run` and `batch` give each task a session of its own. `talk` keeps one session open and takes one instruction after the other. The model remembers the earlier ones. Words that arrive while it works reach it after the action in progress, so you can correct it or change its mind. `done!`, `fail!` and `answer!` end the instruction, not the session.
 
+#### The 40 ms wait after each action
+
+**The Linux client waits 40 ms after every action before it takes the next screenshot.** The constant is `DRAWN` in [cli.py](cli.py). The macOS app does not have this wait.
+
+- **Why:** a program needs a moment to draw what a click did. Without the wait, the screenshot was taken 0.1 ms after the click and still showed the old screen. The model then believed that it had missed, and clicked again.
+- **What it does:** it only delays the screenshot. It reads nothing from the page and applies to every action in every program. `noop!`, the endings and drawings for the user have no wait, because they change nothing.
+- **It counts.** The wait is part of every time measured with this client, also of the scores of games, whose clocks keep running.
+- **Where 40 ms comes from:** one page, the Aim Trainer of Human Benchmark in Firefox at 1280×736. It showed the new target after 26 ms in the median, and within 40 ms in 26 of 31 clicks. The slowest took 74 ms. So a page can still be captured too early, and on a faster one part of the wait is wasted.
+
+58 games in random order, each in a new session, on the real page:
+
+| | Before (commit 0bf0a82) | Now, without the wait | Now, with the wait |
+| --- | ---: | ---: | ---: |
+| Games | 19 | 20 | 19 |
+| Time per target, median (95% interval) | 374 ms (331–407) | 326 ms (284–346) | **165 ms (160–176)** |
+| Range | 251–702 ms | 230–476 ms | 156–268 ms |
+| Steps per game, mean, for 31 targets | 62 | 63 | 33 |
+
+The wait alone saves 140 ms per target on average (95% interval 111 to 170, p < 0.001 in a permutation test). It almost halves the steps, because one look per target is enough. All of this is one page and one machine, so it says little about other programs.
+
+Do not compare these times with the 219 ms in the [main README](../README.md). That was measured on other hardware, over a network and at 1080p. In an earlier typing test a wait of 50 ms brought no benefit: 0.62 s per task instead of 0.57 s.
+
 ### Talk to it on Linux
 
 [talk.sh](talk.sh) starts everything for talk mode on this machine: the live server of [local.sh](local.sh) unless one runs, a separate desktop in a window, Firefox in it, and `cli.py talk`. Ctrl-C or closing the window ends what it started. You need `Xephyr` and `openbox` (`sudo apt install xserver-xephyr openbox`) and PipeWire's `pw-record`.
@@ -165,7 +191,7 @@ bindsym $mod+Shift+f exec /path/to/FlashCUA/live/talk.sh toggle
 bindsym $mod+Shift+g exec /path/to/FlashCUA/live/talk.sh stop
 ```
 
-- **Speak:** the first press records, the second sends what you said, also while it works. The recording is transcribed on this machine and then deleted. It ends by itself after 300 seconds (`MAX_REC_SECS`).
+- **Speak:** the first press records, the second sends what you said, also while it works. The recording is transcribed on this machine and then deleted. It ends by itself after 300 seconds (`MAX_REC_SECS`); a press within the next minute still sends it.
 - **Stop:** nothing more is carried out, and held keys are let go. The session stays, and waits for the next instruction. Saying only "stop" does the same.
 - **Without a microphone:** type in the terminal of `talk.sh`, or use `live/talk.sh say "open the settings"`.
 

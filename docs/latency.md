@@ -20,6 +20,8 @@ How long each stage of a turn takes, from screen capture to the finished click. 
 
 At 1080p a turn now takes about 252 ms here, against about 100 ms on the B300. At 1280×736, the local default, it takes about 118 ms.
 
+**Not in this table: the Linux client waits 40 ms after each action** before it takes the next screenshot, so that the screenshot shows what the action did. From one action to the next, add it to the total. [Why, and what it brings](../live/README.md#the-40-ms-wait-after-each-action).
+
 - **Request overhead** fell from 59 to 24 ms at 1080p and from 34 to 7 ms at 1280×736. The GPU stages did not change.
 - **About half of the remaining overhead at 1080p** is 13 ms between ninfer's preparation and the end of the prompt that is neither vision nor prefill. Its cause has not been examined.
 - **What remains is mostly the GPU.** At 1080p, vision and prefill take 162 ms here and 36 ms on the B300. Vision accounts for most of that gap.

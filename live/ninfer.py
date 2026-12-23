@@ -4,38 +4,36 @@ ninfer is reached over HTTP at its route /v1/chat/serialized, which takes the co
 by name. A screenshot's pixels go there once, through shared memory. So this module has its own frame store, its own writing of the prompt and its own client; the turn
 loop, the history, the stamps and the reading of answers are session.py's. Needs numpy, Pillow and aiohttp; no PyTorch and no tokenizer."""
 import asyncio
-import base64
 import contextlib
-import io
 import json
 import mmap
 import os
-import secrets
-import socket
+import signal
 import sys
-import threading
-from collections import OrderedDict
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
 import aiohttp
-from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ril"))
 import session
 from frame_codec import apply_delta
 
 # Session options where this engine differs. ninfer keeps the state of a prompt at the marks set in Context.prompt, so nothing has to be read ahead for that.
-# It takes 32,768 image tokens in one prompt: 48 small screenshots and 9 full ones are 13,656 at 1280x736 and 23,736 at 1920x1088.
-DEFAULTS = {"full_keep": 8, "keep": [24, 48], "ahead": False, "shrink_ahead": False, "prepare": False}
+DEFAULTS = {"full_keep": 8, "ahead": False, "shrink_ahead": False, "prepare": False}
+IMAGE_TOKENS = 32768        # what ninfer takes in one prompt
+KEEP = 24                   # screenshots that stay when the older ones are collapsed. That changes the start of the history, and the prompt is read anew: up to two seconds in a long session
 PRIME_MS = 500              # an idle session reads a changed screen at most this often: the GPU is shared
 ROUTE = "/v1/chat/serialized"
 MARK = {"type": "cache_boundary"}
+LEAST = 16384               # tokens of context below which a session could hardly remember a thing (ninfer's own default is 8192)
+BUSY = (.2, .5, 1, 2, 4)    # s; when ninfer is busy with others and refuses a turn (429, 503), it is asked again after each of these
 
 
 class NinferError(RuntimeError):
     """What ninfer answered instead of a stream."""
-    code = ""
+    code, status = "", 0
 
 
 def grammar(one=True):
@@ -68,7 +66,7 @@ class Pixels:
     ROOT = Path("/dev/shm")
 
     def __init__(self):
-        self.free, self.made = [], 0
+        self.free = []
         for p in self.ROOT.glob("ninfer-flashcua-*"):                                        # (left by a process that was killed)
             if not Path("/proc", p.name.split("-")[2]).exists():
                 with contextlib.suppress(OSError): p.unlink()
@@ -78,8 +76,8 @@ class Pixels:
         size = sum(len(raw) for raw in pictures); block = next((b for b in self.free if len(b.map) >= size), None)
         if block: self.free.remove(block)
         else:
-            self.made += 1; name = f"ninfer-flashcua-{os.getpid()}-{secrets.token_hex(4)}-{self.made}"; fd = os.open(self.ROOT / name, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
-            try: os.ftruncate(fd, size); block = SimpleNamespace(name=name, map=mmap.mmap(fd, size))
+            fd, path = tempfile.mkstemp(prefix=f"ninfer-flashcua-{os.getpid()}-", dir=self.ROOT)      # (only this user can open it)
+            try: os.ftruncate(fd, size); block = SimpleNamespace(name=Path(path).name, map=mmap.mmap(fd, size))
             finally: os.close(fd)
         at = 0
         for raw in pictures: block.map[at:at + len(raw)] = raw; at += len(raw)
@@ -96,7 +94,7 @@ class Pixels:
 
 class Engine:
     def __init__(self, url, model, key=""):
-        self.url, self.model = url.rstrip("/"), model; self.headers = {"Authorization": f"Bearer {key}"} if key else {}; self.http = self.pixels = None
+        self.url, self.model, self.limit = url.rstrip("/"), model, 0; self.headers = {"Authorization": f"Bearer {key}"} if key else {}; self.http = self.pixels = None
 
     async def __aenter__(self):
         # The connection is kept from one turn to the next: ninfer takes 7 ms to accept a new one. It closes an idle one after 5 s, so none is used after 4.
@@ -107,20 +105,22 @@ class Engine:
     async def __aexit__(self, *a): self.pixels.close(); await self.http.close()
 
     async def check(self):
-        """Is it there, does it serve the model, and does it have the route?"""
+        """Is it there, does it serve the model with enough context, and does it have the route?"""
         try:
-            async with self.http.get(self.url + "/v1/models") as r: names = [m["id"] for m in (await self._json(r))["data"]]
+            async with self.http.get(self.url + "/v1/models") as r: models = {m["id"]: m for m in (await self._json(r))["data"]}
             async with self.http.post(self.url + ROUTE, json={}) as r: known = r.status != 404         # (an empty request: refused where the route exists)
         except (aiohttp.ClientError, TimeoutError) as e: raise NinferError(f"no ninfer server at {self.url}: {getattr(e, 'os_error', e)}") from None
-        if self.model not in names: raise NinferError(f"{self.url} serves {', '.join(names)}, not {self.model}")
+        if self.model not in models: raise NinferError(f"{self.url} serves {', '.join(models)}, not {self.model}")
         if not known: raise NinferError(f"the ninfer server at {self.url} has no {ROUTE}: it must be built from the branch flashcua-live (live/README.md)")
+        self.limit = int(models[self.model].get("max_model_len") or 0)
+        if 0 < self.limit < LEAST: raise NinferError(f"the ninfer server at {self.url} takes {self.limit} tokens, and a session needs at least {LEAST}: start it with a larger --max-context (live/README.md)")
 
     @staticmethod
     async def _json(r):
         b = await r.read()
         try: m = json.loads(b)
         except ValueError: m = {}
-        if r.status != 200: e = m.get("error") or {}; x = NinferError(f"ninfer answered {r.status}: {e.get('message') or b[:300].decode(errors='replace')}"); x.code = e.get("code") or ""; raise x
+        if r.status != 200: e = m.get("error") or {}; x = NinferError(f"ninfer answered {r.status}: {e.get('message') or b[:300].decode(errors='replace')}"); x.code, x.status = e.get("code") or "", r.status; raise x
         return m
 
     async def _post(self, body):
@@ -131,7 +131,8 @@ class Engine:
 
     async def _ask(self, options, prompt, pictures):
         """-> the response to a prompt. pictures: the frames of its images, in order. Those that ninfer does not have yet go along."""
-        for again in (True, False):
+        waits, all_again = iter(BUSY if options["max_tokens"] > 1 else ()), True                 # (reading ahead is not worth waiting for)
+        while True:
             new = [f for f in pictures if not f.sent]; block = self.pixels.write([f.raw for f in new]) if new else None; at, images = 0, (x for x in prompt if isinstance(x, dict) and x["type"] == "image")
             for f, x in zip(pictures, images, strict=True):
                 x.pop("pixels", None)
@@ -144,8 +145,11 @@ class Engine:
             try:
                 if r.status != 200: await self._json(r)
             except NinferError as e:
-                if e.code != "missing_image" or not again: raise
-                for f in pictures: f.sent = False                                            # (pushed out by other users' pictures: all of them once more)
+                if e.code == "missing_image" and all_again:
+                    all_again = False
+                    for f in pictures: f.sent = False                                        # (pushed out by other users' pictures: all of them once more)
+                elif e.status in (429, 503) and (wait := next(waits, None)): await asyncio.sleep(wait)
+                else: raise
                 continue
             for f in pictures: f.sent = True
             return r
@@ -184,10 +188,8 @@ class Engine:
     @staticmethod
     async def _events(r):
         """The JSON objects of the event stream."""
-        s = r.connection and r.connection.transport and r.connection.transport.get_extra_info("socket"); buf = b""
+        buf = b""
         async for b in r.content.iter_any():
-            if s is not None:
-                with contextlib.suppress(OSError): s.setsockopt(socket.IPPROTO_TCP, socket.TCP_QUICKACK, 1)
             buf += b
             while (k := buf.find(b"\n\n")) >= 0:
                 e, buf = buf[:k], buf[k + 2:]
@@ -197,23 +199,25 @@ class Engine:
                 yield m
 
 
+@contextlib.asynccontextmanager
+async def client():
+    """The engine for server.py. What NinferError says is all there is to say: no server there, another model, a refused request."""
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)      # (how local.sh stops it: no screenshot may stay in shared memory)
+    try:
+        async with Engine(os.environ.get("NINFER_URL", "http://127.0.0.1:8000"), os.environ.get("NINFER_MODEL", "qwen4-35b-a3b"), os.environ.get("NINFER_API_KEY", "")) as engine: await engine.check(); yield engine
+    except NinferError as e: sys.exit(str(e))
+
+
 # ---- screenshots
 class Store:
-    """The newest frames of a session as pixels, for the deltas that build on them."""
-
-    def __init__(self, most=8): self.most, self.frames, self.lock = most, OrderedDict(), threading.Lock()
-
+    """The newest frame as pixels: session.py takes no delta that builds on another."""
+    last = None, 0, 0, b""
     _frame_buffer = staticmethod(bytearray)
-
-    def _store_raw_frame(self, key, w, h, raw):
-        with self.lock:
-            self.frames.pop(key, None); self.frames[key] = (w, h, raw)
-            while len(self.frames) > self.most: self.frames.popitem(last=False)
+    def _store_raw_frame(self, *frame): self.last = frame
 
     def _apply_frame_delta(self, base, w, h, payload):
-        with self.lock: b = self.frames.get(base)
-        if b is None or b[:2] != (w, h): raise ValueError(f"no {w}x{h} frame {base} to build on")
-        return apply_delta(payload, b[2], w, h)
+        if self.last[:3] != (base, w, h): raise ValueError(f"no {w}x{h} frame {base} to build on")
+        return apply_delta(payload, self.last[3], w, h)
 
 
 class Frames:
@@ -252,9 +256,8 @@ class Context(session.Context):
         if format != "qwen4": raise ValueError(f"ninfer.py writes Qwen4's format, not {format}")
         super().start(system, True, format, role, effort)                                    # (the reply is not begun for the model: the grammar starts at its «)
 
-    def length(self):
-        size = lambda pieces: sum(len(x.tokens) or len(x) // 3 + 1 for x in pieces)
-        return size(self.head) + sum(size(x.reply) + 60 + (self.fr.template(p.w, p.h)[2].length if (p := self.pic(i)) is not None and i >= self.cut else 0) for i, x in enumerate(self.turns))
+    @staticmethod
+    def size(pieces): return sum(len(x.tokens) or len(x) // 3 + 1 for x in pieces)
 
     def prompt(self, upto, cut, frame=None, say="", stamp="", tail=True, small_all=False):
         ids, at, seen = super().prompt(upto, cut, frame, say, stamp, tail, small_all); small = {id(x.small) for x in self.turns}; full = next((k for k, f in at if id(f) not in small), None)
@@ -273,9 +276,9 @@ class Context(session.Context):
         return out
 
     def reply(self, text, toks, act, thought):
-        answer = text.partition(self.mark)[2] if self.effort != "off" else text
-        if self.wrote and (act == answer or "«" not in act): p = Piece(text + self.end); p.tokens = tuple(self.wrote); return [p]
-        return self.enc((thought + self.mark if self.effort != "off" else "") + (act if "«" in act else answer)) + [self.end]
+        if self.wrote: p = Piece(text + self.end); p.tokens = tuple(self.wrote); toks = [p]
+        else: toks = self.enc(thought + self.mark + text.partition(self.mark)[2] if self.effort != "off" else text) + [self.end]
+        return super().reply(text, toks, act, thought)
 
 
 # ---- the session
@@ -287,30 +290,36 @@ class Session(session.Session):
 
     def _settings(self):
         super()._settings()
+        if limit := getattr(self.engine, "limit", 0): self.full = min(self.full, limit - int(self.o.get("max_tokens", 1500)) - 2500)       # (the answer; the newest screenshot and words, which come on top)
         self.rules = grammar(self.one) if self.o.get("constrain", True) and not self.words else None; self.ctx.keep = self.rules is None      # (without the grammar an answer does not end with its program: it is cut off there)
 
-    def _see(self): self.held = None                                                         # (a screenshot is read together with its prompt)
+    def _frame(self, f, raw):
+        if (last := self.latest) is not None and last.view == f.view: f.ident, f.sent = last.ident, last.sent       # (nothing has changed: ninfer may have read this picture already, under that name)
+        super()._frame(f, raw)
 
     def _request(self, ids, at, max_tokens):
         self.nreq += 1; c = self.ctx; c.wrote = []
+        if max_tokens == 1: c.marks.add(len(ids))                                            # (read ahead: something is to follow)
         return self.engine.generate(c.parts(ids, at), [f for _, f in at], max_tokens, self.sample, c.effort != "off", self.rules if max_tokens > 1 else None, c.wrote)
+
+    def _cut(self):
+        c, cut = self.ctx, self.ctx.cut
+        while c.shown(cut) > self.keep[0]: cut += 1
+        return cut
 
     async def prime(self, f):
         if f.view == self.primed_view or session.now() - self.primed_at < PRIME_MS: self.primed = f.n; return
-        self.primed_view, self.primed_at = f.view, session.now(); self.ctx.keep = True           # (its words come later)
+        self.primed_view, self.primed_at = f.view, session.now(); c = self.ctx
+        if c.shown(c.cut) > self.keep[1] // 2: c.cut, c.full_from = self._cut(), len(c.turns)    # (now nobody waits for it)
         try: await super().prime(f)
-        finally: self.ctx.keep = self.rules is None
-
-    async def prepare(self):
-        if self.o["prepare"]: await super().prepare()
+        except (NinferError, aiohttp.ClientError, TimeoutError) as e: print(f"picture {f.n} was not read ahead: {e}", flush=True)      # (the turn that needs it will say so if ninfer is really gone)
 
     async def turn(self, f):
+        if f is not None and "keep" not in self.o:                                               # as many as ninfer takes, next to the full ones; they are counted only when a batch of these becomes small
+            small, full = (self.frames.template(*x)[2].length for x in (self.small or (f.w, f.h), (f.w, f.h))); self.keep = KEEP, (IMAGE_TOKENS - (self.full_keep + 1) * full) // small - self.full_keep
         await super().turn(f); c = self.ctx
         for i, x in enumerate(c.turns[:max(c.cut, c.full_from)]):                               # Pixels are kept for as long as a prompt shows them: ninfer may ask for them again.
             if x.frame is not None and (x.small or i < c.cut): x.frame.raw = None
             if x.small is not None and i < c.cut: x.small.raw = None
 
-    def _dump(self, ids, f):
-        d = dict(asked="".join(ids).replace("<|vision_start|><|vision_end|>", "<|vision_start|><|image_pad|><|vision_end|>"))
-        if f is not None: b = io.BytesIO(); Image.frombuffer("RGB", (f.w, f.h), f.raw, "raw", "RGB", 0, 1).save(b, "JPEG", quality=80); d["jpg"] = base64.b64encode(b.getvalue()).decode()
-        return d
+    def _asked(self, ids): return "".join(ids).replace("<|vision_start|><|vision_end|>", "<|vision_start|><|image_pad|><|vision_end|>")

@@ -35,7 +35,11 @@ hear() {                                                                        
 
 toggle() {
   if ! recording; then
-    [[ ! -s "$REC" ]] || { read -r _ WAV < "$REC"; rm -f "$REC" "$WAV"; }                  # (one that reached MAX_REC_SECS and was never sent)
+    if [[ -s "$REC" ]]; then                                                               # one that ended by itself, at MAX_REC_SECS:
+      read -r _ WAV < "$REC"; rm -f "$REC"
+      if [[ -n "$(find "$WAV" -size +1k -mmin -1 2>/dev/null)" ]]; then note "Too long" "Only the first ${MAX_REC_SECS:-300} s were recorded"; hear; return; fi      # (just now: this press was meant to send it)
+      rm -f "$WAV"
+    fi
     WAV="$RT/flashcua-talk-$$.wav"
     timeout -s INT -k 5 "${MAX_REC_SECS:-300}" pw-record --rate 16000 --channels 1 --format s16 "$WAV" </dev/null >/dev/null 2>&1 &
     PID=$!; echo "$PID $WAV" > "$REC"; disown "$PID"
@@ -47,11 +51,20 @@ toggle() {
   hear
 }
 
+up() {                                                                                     # wait until something that was started is ready: its process, its log, a command that says so
+  local pid="$1" log="$2"; shift 2
+  until "$@"; do kill -0 "$pid" 2>/dev/null || { tail -n 20 "$log" >&2; exit 1; }; sleep .05; done
+}
+down() {                                                                                   # end a process, and wait for it
+  [[ -n "$1" ]] || return 0
+  kill -TERM "$1" 2>/dev/null || true; for _ in {1..100}; do kill -0 "$1" 2>/dev/null || break; sleep .05; done
+}
+
 desktop() {                                                                                # an X display in a window of this session: DISPLAY and XEPHYR
   command -v Xephyr >/dev/null || { echo "The window needs Xephyr (apt install xserver-xephyr openbox), or set TALK_DISPLAY" >&2; exit 1; }
   local n=80; while [[ -e "/tmp/.X11-unix/X$n" || -e "/tmp/.X$n-lock" ]]; do n=$((n + 1)); done
   setsid Xephyr ":$n" -screen "$SIZE" -title FlashCUA -no-host-grab -sw-cursor -nolisten tcp </dev/null >"$TMP/xephyr.log" 2>&1 & XEPHYR=$!
-  until [[ -e "/tmp/.X11-unix/X$n" ]]; do kill -0 "$XEPHYR" 2>/dev/null || { cat "$TMP/xephyr.log" >&2; exit 1; }; sleep .05; done
+  up "$XEPHYR" "$TMP/xephyr.log" test -e "/tmp/.X11-unix/X$n"
   export DISPLAY=":$n"
   if command -v openbox >/dev/null; then                                                   # (its usual settings, with every window over the whole screen)
     sed 's|</applications>|<application type="normal"><maximized>yes</maximized></application></applications>|' /etc/xdg/openbox/rc.xml > "$TMP/openbox.xml" 2>/dev/null || true
@@ -75,18 +88,16 @@ app() {                                                                         
 
 finish() {                                                                                 # only what was started here, the last first
   trap '' INT TERM HUP
-  for p in "$TALK" "$APP"; do
-    [[ -n "$p" ]] || continue
-    kill -TERM "$p" 2>/dev/null || true; [[ "$p" != "$APP" ]] || kill -TERM -- "-$p" 2>/dev/null || true
-    for _ in {1..100}; do kill -0 "$p" 2>/dev/null || break; sleep .05; done
-  done
+  down "$TALK"
+  [[ -z "$APP" ]] || kill -TERM -- "-$APP" 2>/dev/null || true                             # (all that it started)
+  down "$APP"
   [[ -z "$XEPHYR" ]] || kill "$XEPHYR" 2>/dev/null || true                                 # (openbox goes with it)
-  for p in "$SUN" "$SWAY"; do
-    [[ -n "$p" ]] || continue
-    kill -TERM "$p" 2>/dev/null || true; for _ in {1..100}; do kill -0 "$p" 2>/dev/null || break; sleep .05; done
-  done
   [[ -z "$SERVER" ]] || { kill -TERM "$SERVER" 2>/dev/null || true; wait "$SERVER" 2>/dev/null || true; }
   rm -rf "$TMP"
+}
+
+answers() {                                                                                # does something listen at the address in this file? (it stays behind when a server is killed)
+  local at; at=$(cat "$1" 2>/dev/null) && [[ "$at" == *:* ]] && timeout 3 bash -c 'exec 3<>"/dev/tcp/$1/$2"' - "${at%:*}" "${at##*:}" 2>/dev/null
 }
 
 start() {
@@ -94,9 +105,9 @@ start() {
   if tell status >/dev/null; then echo "Talk mode is already running" >&2; exit 1; fi
   SIZE="${TALK_SIZE:-1280x736}" TALK="" APP="" XEPHYR="" SERVER="" TMP=$(mktemp -d "$RT/flashcua-talk.XXXXXX"); trap finish EXIT; trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP      # (HUP: the terminal was closed)
   local END="${LIVE_RUN:-$L/.run}/endpoint"
-  if [[ ! -s "$END" ]]; then
+  if ! answers "$END"; then
     setsid "$L/local.sh" </dev/null >"$TMP/server.log" 2>&1 & SERVER=$!
-    until [[ -s "$END" ]]; do kill -0 "$SERVER" 2>/dev/null || { cat "$TMP/server.log" >&2; exit 1; }; sleep .1; done
+    up "$SERVER" "$TMP/server.log" grep -q "^Serving on" "$TMP/server.log"
   fi
   if [[ -n "${TALK_DISPLAY:-}" ]]; then export DISPLAY="$TALK_DISPLAY"; else desktop; app; fi
   [[ -n "${SSH_CONNECTION:-}" ]] || set -- --notify "$@"

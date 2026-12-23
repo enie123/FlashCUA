@@ -32,6 +32,7 @@ from frame_codec import delta_frame                            # noqa: E402
 from ril import Reader, problem                                # noqa: E402
 
 ENDINGS = ("done", "fail", "answer")
+QUIET = ("noop", "pause", "answer", "done", "fail", "point", "note", "mark", "arrow", "clear")      # events that do nothing to the programs on the screen
 
 
 def ending(text):
@@ -45,12 +46,15 @@ def ending(text):
 
 class Run:
     """One task in one session: a picture every 100 ms up, actions down and into the hands; everything into `out`."""
+    DRAWN = .04                                                               # s from an action to the next picture: a wait on purpose, in every program. A browser draws what a click did after 15 to 50 ms, and in a picture from before that the click looks as if it had missed (README.md)
+
     def __init__(self, a, task, out, desk, hands):
         self.a, self.task, self.out, self.desk, self.hands = a, task, out, desk, hands; (out / "frames").mkdir(parents=True, exist_ok=True)
         self.t0 = time.perf_counter(); self.wall0 = time.time(); self.ev = open(out / "events.jsonl", "w"); self.evl = threading.Lock()
         self.acts, self.order, self.acted, self.units = {}, 1, 0, None; self.over = threading.Event(); self.result = None; self.resync = False
         self.saver = ThreadPoolExecutor(2); self.rtt, self.stats = None, dict(frames=0, changed=0, bytes=0, skipped=0, steps=0, errors=0)
         self.words = deque([task]); self.void = 0                             # words: what the user says, sent behind the next picture; void: actions up to this one are not carried out any more (Talk.stop)
+        self.drawn = 0.0                                                      # when the last action can be seen on the screen
         self.kick = threading.Event(); self.on_end = None                     # kick: a picture now, not at the next tick; on_end(status, text): the moment it has ended
 
     def ms(self, t=None): return ((time.perf_counter() if t is None else t) - self.t0) * 1e3
@@ -116,7 +120,9 @@ class Run:
         self.link.send(wire.CTRL, wire.ctrl(did=n, got=rec["got"], done=rec["done"])); self.log("step", act=n, **rec)
 
     def carried(self, k, done):
-        self.acted = k; a = self.acts.pop(k, None) or {}; self.log("carried", act=k, done=round(self.ms(done), 2)); self.kick.set()
+        a = self.acts.pop(k, None) or {}
+        if any(s["step"][0] == "text" or s["step"][1] not in QUIET for s in a.get("steps", [])): self.drawn = done + self.DRAWN
+        self.acted = k; self.log("carried", act=k, done=round(self.ms(done), 2)); self.kick.set()
         e = ending(a.get("text", ""))
         if e: self.finish(*e)
 
@@ -159,6 +165,8 @@ class Run:
                 self.kick.clear()
                 if time.perf_counter() > end: self.finish("timeout"); break
                 if self.link.waiting(): self.stats["skipped"] += 1; self.log("skip"); continue        # (the last picture is still leaving; the next one carries its changes)
+                while (wait := self.drawn - time.perf_counter()) > 0: time.sleep(wait)
+                acted = self.acted                                                        # (before the picture: it must not count as taken after an action that is carried out meanwhile)
                 try: cur, taken = self.desk.look()
                 except Exception:
                     if self.result is not None: break                                     # (it has ended: the desktop may be gone already)
@@ -169,9 +177,9 @@ class Run:
                     _, payload, share = delta_frame(cur, prev, "x", "y"); b = base
                     if share == 0: payload = b""
                 p = self.desk.pointer(); x, y = (wire.OFF, wire.OFF) if p is None else (int(p[0] / max(1, self.desk.W - 1) * 999), int(p[1] / max(1, self.desk.H - 1) * 999))
-                self.link.send(wire.FRAME, wire.frame(n, tc, b, W, H, self.acted, payload, x, y))
+                self.link.send(wire.FRAME, wire.frame(n, tc, b, W, H, acted, payload, x, y))
                 self.stats["frames"] += 1; self.stats["bytes"] += len(payload)
-                self.log("frame", n=n, taken=round(tc, 2), bytes=len(payload), changed=round(share, 4), whole=b == wire.NONE, acted=self.acted, pointer=[x, y])
+                self.log("frame", n=n, taken=round(tc, 2), bytes=len(payload), changed=round(share, 4), whole=b == wire.NONE, acted=acted, pointer=[x, y])
                 if share > 0 and self.a.frames != "none": self.stats["changed"] += 1; self.saver.submit(self.save, n, cur)
                 elif self.a.frames == "all": self.saver.submit(self.save, n, cur)
                 prev, base, n = cur, n, n + 1
@@ -369,13 +377,13 @@ def cmd_run(a):
 def cmd_talk(a):
     import talk
     options, desk, hands = setup_env(a); options = {"dump": False, **options}; relay = endpoint(a); root = Path(a.out) if a.out else ROOT / "site/cli" / f"{time.strftime('%Y%m%d-%H%M%S')}-talk"
-    words, kick, now = deque(), threading.Event(), [None]                                 # now: the session that is open
+    words, kick, now = deque(), threading.Event(), None                                   # now: the session that is open
     def tell(kind, text):
         line = {"act": f"    {text}", "say": f"you: {text}"}.get(kind) or f"{kind}: {text}".rstrip(": "); print(line[:400], flush=True)
         if a.notify and kind not in ("act", "say"): talk.notify(kind, text)
     def take(m):
         """What the user wants, from the socket or typed here."""
-        text = " ".join(str(m.get("say") or "").split()); s = now[0]
+        text = " ".join(str(m.get("say") or "").split()); s = now
         if m.get("stop") or talk.STOP.fullmatch(text):
             words.clear()
             if s: s.stop()
@@ -396,9 +404,9 @@ def cmd_talk(a):
         if sys.stdin.isatty(): threading.Thread(target=typed, daemon=True).start()
         try:
             while True:
-                k += 1; now[0] = Talk(a, root / str(k), desk, hands, words, kick, tell); r = now[0].go(relay, options, float("inf")); now[0] = None
+                k += 1; now = Talk(a, root / str(k), desk, hands, words, kick, tell); r = now.go(relay, options, float("inf")); now = None
                 if r["status"] == "interrupted": break
-                opened = r["status"] not in ("no server", "no session")
+                opened = r["units"] is not None                                           # (what a session says as soon as it is set up)
                 if r["status"] == "no desktop" or (k == 1 and not opened): sys.exit(f"{r['status']}: {r['text']}")
                 if not opened: words.clear()                                              # (no surprise later: an instruction that finds no server is dropped, and the user is told)
                 kick.clear(); tell(r["status"], (r["text"] + ". " if r["text"] else "") + ("The next thing you say starts a new session." if opened else "Nothing was sent. Say it again when the server runs."))

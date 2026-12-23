@@ -230,7 +230,8 @@ class LiveTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("«noop!»", bytes(s.ctx.turns[-1].reply[:-1]).decode())
             self.assertFalse(s.errors)
 
-    async def test_words_after_a_stop_get_a_whole_answer(self):
+    async def test_words_after_a_stop_are_a_turn_of_their_own(self):
+        """However soon they come: what was stopped did nothing, and is not asked together with them."""
         s = make_session()
         s._say(0, 0, "first request")
 
@@ -240,8 +241,31 @@ class LiveTest(unittest.IsolatedAsyncioTestCase):
 
         self.script(s, ("thinking</think>«click!1,1»", 0, stop_and_go_on), ("thinking</think>«click!511,413»",))
         await s.turn(frame(1))
-        self.assertEqual(self.sent(s)[-1], (1, 1, True, "«click!511,413»"))
+        self.assertEqual(self.sent(s)[-1], (1, 1, True, "«noop!»"))
         self.assertFalse(s.resting)
+        await s.turn(frame(2))
+        self.assertEqual(self.sent(s)[-1], (2, 2, True, "«click!511,413»"))
+        self.assertEqual([t.say for t in s.ctx.turns], ["first request", "second request"])
+
+    async def test_the_action_goes_out_as_final_before_the_stream_ends(self):
+        s = make_session()
+        s._say(0, 0, "test request")
+        async def generate(ids, at, max_tokens):
+            try:
+                yield SimpleNamespace(num_cached_tokens=0, outputs=[SimpleNamespace(text="thinking</think>«click!511,413»", token_ids=[1])], finished=False)
+            finally:
+                self.assertEqual(self.sent(s)[-1], (1, 1, True, "«click!511,413»"))
+        s._request = generate
+        await s.turn(frame(1))
+
+    async def test_ready_is_said_once_everything_is_set_up(self):
+        units = lambda s: [json.loads(d)["units"] for k, d in s.link.messages if k == wire.LOG and b"units" in bytes(d)]
+        s = make_session()
+        self.assertEqual(len(units(s)), 1)
+        s._ctrl(0, json.dumps({"options": {"format": "nonsense", "keep": 3}}))
+        self.assertEqual(len(units(s)), 1)
+        with self.assertRaises(TypeError):
+            await s.run()
 
     async def test_words_at_the_end_of_a_task_start_the_next(self):
         s = make_session(prime=False, ahead=False, shrink_ahead=False)

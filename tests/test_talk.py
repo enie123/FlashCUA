@@ -2,6 +2,8 @@
 import io
 import json
 import os
+import shutil
+import socket
 import stat
 import struct
 import subprocess
@@ -104,6 +106,21 @@ class SessionTest(Scratch):
         self.t.stop(); self.t.say("go on"); self.act(1, "«click!7,8»"); self.hands.carry()
         self.assertEqual(len(self.hands.steps), 1); self.assertEqual(list(self.words), ["go on"])
 
+    def test_the_picture_after_an_action_shows_what_it_did(self):
+        """A program needs a moment to draw what a click did. A picture from before that must not go up as one from after it."""
+        t, link, drawn = self.t, self.t.link, [None]
+        def look(): at = time.perf_counter(); return np.full((32, 64, 3), 9 * bool(drawn[0] and at > drawn[0]), np.uint8), at
+        frames = lambda: [wire.parse_frame(d) for k, d in link.sent if k == wire.FRAME]       # number, time, base, width, height, action, pointer x and y, pixels
+        with patch.object(t.desk, "look", look, create=True):
+            playing = threading.Thread(target=t.play, args=(float("inf"),)); playing.start()
+            try:
+                until(lambda: len(frames()) >= 2); self.act(1, "«click!5,6»"); self.hands.carry(); drawn[0] = time.perf_counter() + .03
+                until(lambda: any(f[5] == 1 for f in frames())); first = next(f for f in frames() if f[5] == 1)
+                self.assertTrue(first[8], "nothing has changed on it"); self.assertLess(first[1] - t.ms(drawn[0]), 40, "it waits no longer than necessary")
+                self.act(2, "«noop!»"); at = t.ms(); self.hands.carry(); until(lambda: any(f[5] == 2 for f in frames()))
+                self.assertLess(next(f for f in frames() if f[5] == 2)[1] - at, 25, "nothing was done: no waiting")
+            finally: t.finish("interrupted"); playing.join(5)
+
     def test_no_pictures_at_rest(self):
         self.t.AWAKE = .3; link = self.t.link; kinds = lambda: [k for k, _ in link.sent if k in (wire.FRAME, wire.SAY)]
         playing = threading.Thread(target=self.t.play, args=(float("inf"),)); playing.start()
@@ -119,36 +136,48 @@ class SessionTest(Scratch):
 
 
 class CommandTest(Scratch):
-    def test_a_lost_session_keeps_the_words(self):
-        """The server goes away while something is said, and comes back: the words open a new session. Then a stop, and the end."""
-        links, out, refused = [], [], []
+    def command(self, first, steps):
+        """cmd_talk with servers of our own. first(k): what the k-th connection hears at once, or None if nobody answers; steps(links, out): what the user does and sees. -> links, hands"""
+        import signal
+        links, out, tried, hands, result = [], [], [], Hands(), []
 
         class Net:
             def __init__(self, lib): pass
             def connect(self, relay):
-                if refused: refused.pop(); raise ConnectionError("could not connect")
-                links.append(Link()); links[-1].incoming.append((wire.LOG, wire.ctrl(units=[63, 31]))); return links[-1]
+                tried.append(1); m = first(len(tried))
+                if m is None: raise ConnectionError("could not connect")
+                links.append(Link()); links[-1].incoming.append((wire.LOG, wire.ctrl(**m))); return links[-1]
 
-        said = lambda i: [wire.parse_say(d)[1] for k, d in links[i].sent if k == wire.SAY]
-        a = SimpleNamespace(out=str(self.dir / "out"), relay="x:1", frames="none", notify=False); hands = Hands(); result = []
-
-        def steps():
-            try:
-                until(lambda: "ready" in "".join(out)); talk.send({"say": " open  the\nsettings "}); until(lambda: said(0) == ["open the settings"])
-                links[0].incoming.append((wire.LOG, wire.ctrl(error="the session failed: test"))); until(lambda: "server error" in "".join(out))
-                refused.append(1); talk.send({"say": "nobody there"}); until(lambda: "Nothing was sent" in "".join(out)); time.sleep(.1); self.assertEqual(len(links), 1)
-                talk.send({"say": "try again"}); until(lambda: len(links) == 2 and said(1) == ["try again"])
-                talk.send({"say": "Stop."}); until(lambda: {"stop": True} in links[1].ctrl()); result.append("ok")
+        def user():
+            try: steps(links, out); result.append("ok")
             except BaseException as e: result.append(repr(e))
-            os.kill(os.getpid(), 15)
-
-        import signal
+            os.kill(os.getpid(), signal.SIGTERM)
         for s in (signal.SIGTERM, signal.SIGHUP): self.addCleanup(signal.signal, s, signal.getsignal(s))
+        a = SimpleNamespace(out=str(self.dir / "out"), relay="x:1", frames="none", notify=False)
         with patch.object(cli, "setup_env", lambda a: ({}, Desk(), hands)), patch.object(wire, "Net", Net), patch("builtins.print", lambda *x, **k: out.append(" ".join(map(str, x)))), patch.object(sys, "stdin", io.StringIO()):
-            threading.Thread(target=steps).start(); cli.cmd_talk(a)
-        self.assertEqual(result, ["ok"]); self.assertEqual(said(1), ["try again"]); self.assertGreater(hands.drops, 0)
+            threading.Thread(target=user).start(); cli.cmd_talk(a)
+        self.assertEqual(result, ["ok"]); return links, hands
+
+    def test_a_lost_session_keeps_the_words(self):
+        """The server goes away while something is said, and comes back: the words open a new session. Then a stop, and the end."""
+        said = lambda link: [wire.parse_say(d)[1] for k, d in link.sent if k == wire.SAY]
+        def steps(links, out):
+            until(lambda: "ready" in "".join(out)); talk.send({"say": " open  the\nsettings "}); until(lambda: said(links[0]) == ["open the settings"])
+            links[0].incoming.append((wire.LOG, wire.ctrl(error="the session failed: test"))); until(lambda: "server error" in "".join(out))
+            talk.send({"say": "nobody there"}); until(lambda: "Nothing was sent" in "".join(out)); time.sleep(.1); self.assertEqual(len(links), 1)
+            talk.send({"say": "try again"}); until(lambda: len(links) == 2 and said(links[1]) == ["try again"])
+            talk.send({"say": "Stop."}); until(lambda: {"stop": True} in links[1].ctrl())
+        links, hands = self.command(lambda k: None if k == 2 else {"units": [63, 31]}, steps)
+        self.assertEqual(said(links[1]), ["try again"]); self.assertGreater(hands.drops, 0)
         self.assertEqual(next(m["options"] for m in links[0].ctrl() if "options" in m), {"dump": False})
         self.assertFalse(talk.path().exists())
+
+    def test_a_server_that_refuses_every_session(self):
+        """It is asked once for each instruction, not again and again."""
+        def steps(links, out):
+            until(lambda: "ready" in "".join(out)); links[0].incoming.append((wire.LOG, wire.ctrl(error="gone"))); until(lambda: "starts a new" in "".join(out))
+            for k in (2, 3): talk.send({"say": "try this"}); until(lambda: "".join(out).count("Nothing was sent") == k - 1); time.sleep(.3); self.assertEqual(len(links), k)
+        self.command(lambda k: {"units": [63, 31]} if k == 1 else {"error": "the session failed: test"}, steps)
 
 
 class SocketTest(Scratch):
@@ -199,6 +228,37 @@ class ScriptTest(Scratch):
             time.sleep(.1)
             r = self.script("toggle"); self.assertEqual(r.returncode, 0, r.stderr); self.assertEqual(got[1:], [{"say": "Open the settings."}]); self.assertEqual(self.left(), [])
             self.script("stop"); self.script("say", "go", "back"); self.assertEqual(got[2:], [{"stop": True}, {"say": "go back"}])
+
+    def test_a_recording_that_ended_by_itself(self):
+        """A press just after that sends it. Much later it is a first press again."""
+        got = []; (self.dir / "header").write_bytes(wav("A long story. " * 100))
+        with talk.serve(got.append):
+            for old in (False, True):
+                got.clear(); self.script("toggle", MAX_REC_SECS=".2"); rec, = self.dir.glob("*.wav"); until(lambda: rec.stat().st_size); time.sleep(.1)
+                if old: os.utime(rec, (time.time() - 600,) * 2)
+                r = self.script("toggle"); self.assertEqual((r.returncode, "Only the first" in r.stdout), (0, not old), r.stderr); self.assertFalse(rec.exists())
+                self.assertEqual([next(iter(m)) for m in got], ["listen", "listen" if old else "say"])
+            time.sleep(.1); self.script("toggle"); self.assertEqual(self.left(), [])
+
+    def test_which_server(self):
+        """Talk mode uses the server that runs, and starts one if none does, whatever the endpoint file says. A server only takes its own file away."""
+        live = self.dir / "repo/live"; live.mkdir(parents=True); end = self.dir / "run/endpoint"; end.parent.mkdir(); calls = self.dir / "calls"
+        for name in ("talk.sh", "local.sh"): shutil.copy(ROOT / "live" / name, live)
+        (self.bin / "python").write_text(f"""#!/bin/bash
+case "$*" in
+  *talk.py*) exit 1 ;;
+  *server.py*) echo server >> {calls}; [[ ! -e {self.dir}/broken ]] || exit 1; touch "${{@: -1}}/ready"; exec sleep 9 ;;
+  *cli.py*) echo "talk $(<{end})" >> {calls} ;;
+  *) echo key ;;
+esac
+"""); (self.bin / "python").chmod(0o755)
+        env = {**self.env, "UFV_VENV": str(self.dir), "LIVENET_LIB": str(self.dir / "header"), "LIVE_RUN": str(end.parent), "LIVE_PORT": "1", "TALK_DISPLAY": ":0"}
+        def run(name): calls.write_text(""); r = subprocess.run([str(live / name)], env=env, capture_output=True, timeout=15); return r.returncode, calls.read_text().splitlines()
+        for stale in ("", "127.0.0.1:1", "127.0.0.1:2", "nonsense"):
+            end.write_text(stale); self.assertEqual(run("talk.sh"), (0, ["server", "talk 127.0.0.1:1"]), stale); self.assertFalse(end.exists())
+        with socket.create_server(("127.0.0.1", 0)) as s:
+            at = "127.0.0.1:%d" % s.getsockname()[1]; end.write_text(at); self.assertEqual(run("talk.sh"), (0, ["talk " + at])); self.assertTrue(end.exists())
+            env["LIVE_PORT"] = at.rpartition(":")[2]; (self.dir / "broken").touch(); self.assertEqual(run("local.sh"), (1, ["server"])); self.assertEqual(end.read_text(), at)
 
     def test_a_recording_from_elsewhere(self):
         got = []

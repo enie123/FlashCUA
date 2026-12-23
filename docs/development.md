@@ -33,6 +33,8 @@ To see where the time of a turn goes, give [ninfer_stages.py](../tools/ninfer_st
 .venv/bin/python tools/ninfer_stages.py --log path/to/ninfer.log --size 1920x1088
 ```
 
+The first turns of a session do not show what a long one costs. After a change to the history, also run `check_ninfer.py --turns 230`, which reaches the point where old screenshots are collapsed.
+
 Keep repeated characters in the grammar as `[...]*`. With one rule per character, typed text fell from about 400 to as low as 9 tokens per second.
 
 ## Reconstruct the vLLM changes
