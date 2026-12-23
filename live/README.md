@@ -92,6 +92,8 @@ The launcher writes the endpoint and key that the Linux client reads, and remove
 - **The history is shorter.** ninfer takes at most 32,768 image tokens in a prompt. Screenshots become small in batches of 8 (`full_keep`), and `keep` is `[24,48]`.
 - **Nothing is prepared ahead.** `ahead`, `shrink_ahead` and `prepare` are off, because ninfer keeps its state at cache marks in the prompt. While idle, a changed screen is read at most twice a second.
 
+**Keep ninfer's KV cache at `--kv-dtype fp8`.** With `nvfp4`, the same 3.5 GiB hold about 570,000 tokens instead of 330,000 and turns take equally long, but clicks land 1 to 5 pixels higher. On 80×20 pixel buttons, hits went from 95.4% to 89.0% at 1920×1088 (4 sessions of 60 clicks) and from 95.3% to 93.6% at 1280×736 (6 sessions, within noise). Buttons of 120×48 pixels were hit equally often. FlashCUA does not need the larger cache: ninfer's limit of 32,768 image tokens in a prompt is reached first.
+
 The ninfer server can be shared. Its other users then compete for request slots, and FlashCUA's prompts can push theirs out of the cache.
 
 **Measured latency.** These figures come from four 60-turn sessions of [check_ninfer.py](../tools/check_ninfer.py) on an RTX 5090 (DFlash2, 7 draft tokens, 1280×736, low effort, otherwise idle). They leave out screen capture, transport and the click itself.
