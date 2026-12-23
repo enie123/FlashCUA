@@ -7,6 +7,7 @@
 /docs/*
 !/docs/aim-trainer.gif
 !/docs/development.md
+!/docs/latency.md
 !/CONTRIBUTING.md
 !/tools/
 /tools/*
