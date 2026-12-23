@@ -92,7 +92,21 @@ The launcher writes the endpoint and key that the Linux client reads, and remove
 - **The history is shorter.** ninfer takes at most 32,768 image tokens in a prompt. Screenshots become small in batches of 8 (`full_keep`), and `keep` is `[24,48]`.
 - **Nothing is prepared ahead.** `ahead`, `shrink_ahead` and `prepare` are off, because ninfer keeps its state at cache marks in the prompt. While idle, a changed screen is read at most twice a second.
 
-**Keep ninfer's KV cache at `--kv-dtype fp8`.** With `nvfp4`, the same 3.5 GiB hold about 570,000 tokens instead of 330,000 and turns take equally long, but clicks land 1 to 5 pixels higher. On 80×20 pixel buttons, hits went from 95.4% to 89.0% at 1920×1088 (4 sessions of 60 clicks) and from 95.3% to 93.6% at 1280×736 (6 sessions, within noise). Buttons of 120×48 pixels were hit equally often. FlashCUA does not need the larger cache: ninfer's limit of 32,768 image tokens in a prompt is reached first.
+**Run ninfer with `--kv-dtype k8v4` or `fp8`, not `nvfp4`.** The format decides how much context fits in the same memory, and can cost clicks. Turns take equally long with all three. This is the share of answers that hit a button on the same synthetic screens, in 4 to 8 sessions (240 to 480 answers) per cell:
+
+| Screen, button in pixels | `fp8` | `k8v4` | `nvfp4` |
+| --- | ---: | ---: | ---: |
+| Context in 3.5 GiB, tokens | ~330,000 | ~414,000 | ~570,000 |
+| 1280×736, 120×48 | 99.2% | 99.2% | 97.5% |
+| 1280×736, 80×20 | 95.3% | 94.7% | 93.6% |
+| 1280×736, 40×12 | 85.4% | 83.8% | 81.7% |
+| 1280×736, 16×16 | 79.2% | 85.0% | 81.7% |
+| 1920×1088, 120×48 | 99.6% | 99.6% | 99.2% |
+| 1920×1088, 80×20 | 96.5% | 99.2% | 91.7% |
+| 1920×1088, 40×12 | 94.2% | 93.3% | 90.4% |
+| 1920×1088, 16×16 | 85.0% | 84.6% | 82.9% |
+
+No single cell differs reliably. Over all sessions `k8v4` equals `fp8`, and `nvfp4` loses about 3 points at 1920×1088. FlashCUA itself does not need a larger cache: ninfer's limit of 32,768 image tokens in a prompt is reached first.
 
 The ninfer server can be shared. Its other users then compete for request slots, and FlashCUA's prompts can push theirs out of the cache.
 
