@@ -1,7 +1,8 @@
 """Run a scripted Live session through real Rust links and a private Xvfb.
 
 Starts its own virtual display. The desktop, client, parser, wire protocol and
-server session are real. Frame storage and model tokens are CPU test doubles.
+server session are real. Frame storage and model tokens are CPU test doubles,
+except that the ninfer profile stores frames and writes prompts with its own code.
 No model, relay, Modal account or existing desktop is used.
 """
 import argparse
@@ -41,12 +42,12 @@ def pair(lib):
         return wire.Link(net.l, client), wire.Link(net.l, other)
 
 
-async def exercise(name, size, units, out):
+async def exercise(name, size, units, out, engine=None):
+    """One session. With an engine (check_ninfer.py) its model answers instead of the script, and any place on the stripe will do."""
     import cli
     import session
     import wire
     from desk import Desk, Hands
-    from test_live import Frames
 
     lib = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / ".target")) / "release/liblivenet.so"
     client, server = pair(lib)
@@ -55,13 +56,20 @@ async def exercise(name, size, units, out):
     # A stripe at the target row and distractors immediately above and below.
     colors = [0xD33A23, 0x25C789, 0x3758E6]
     target = (511, 413)
+    tall = 48 if engine else 16                                       # a model aims at the middle only to within some 10 pixels
     for i, color in enumerate(colors):
-        desk.root.fill_rectangle(desk.root.create_gc(foreground=color), 0, target[1] - 24 + 16*i, desk.W, 16)
+        desk.root.fill_rectangle(desk.root.create_gc(foreground=color), 0, target[1] - tall * 3 // 2 + tall*i, desk.W, tall)
     desk.x.sync()
     task = "Click the green stripe and finish."
-    frames = Frames(name)
-    s = session.Session(frames.engine, server, frames, dict(
-        dump=False, sizes=[list(size)], prime=False, ahead=False, shrink_ahead=False, small=[]))
+    options = dict(dump=False, sizes=[list(size)], prime=False, ahead=False, shrink_ahead=False, small=[])
+    if name == "ninfer":
+        import ninfer
+        frames = ninfer.Frames(engine)
+        s = ninfer.Session(engine, server, frames, dict(dump=False) if engine else options)
+    else:
+        from test_live import Frames
+        frames = Frames(name)
+        s = session.Session(frames.engine, server, frames, options)
     assert s.units == units
     x = round(target[0] * units[0] / (desk.W - 1))
     y = round(target[1] * units[1] / (desk.H - 1))
@@ -74,12 +82,15 @@ async def exercise(name, size, units, out):
     async def scripted(ids, images, budget):
         assert budget > 1 and images
         f = images[-1][1]
-        raw = frames.stored[f.ident]
         assert (f.w, f.h) == size
         col = round(target[0] * (f.w - 1) / (desk.W - 1))
         row = round(target[1] * (f.h - 1) / (desk.H - 1))
         i = (row * f.w + col) * 3
-        assert raw[i:i + 3] == colors[1].to_bytes(3, "big")
+        if name == "ninfer":
+            assert s.ctx.parts(ids, images).count({"type": "image", "id": f.ident, "width": f.w, "height": f.h}) == 1
+            seen = f.raw[i:i + 3]
+        else: seen = frames.stored[f.ident][i:i + 3]
+        assert seen == colors[1].to_bytes(3, "big"), seen
         received.append(f.n)
         text = ("" if s.ctx.lead else "ok" + s.ctx.mark + "«") + next(replies)
         # Exercise split tokens and an action that arrives in fragments.
@@ -89,13 +100,13 @@ async def exercise(name, size, units, out):
             yield SimpleNamespace(outputs=[output], finished=offset + 3 >= len(text), num_cached_tokens=0)
             await asyncio.sleep(0)
 
-    s._request = scripted
+    if engine is None: s._request = scripted
     run = cli.Run(SimpleNamespace(frames="changes"), task, out / name, desk, hands)
     service = asyncio.create_task(s.run())
     # Only connection establishment is substituted. Packet reads, writes and
     # parsing run through the production Rust library and both Python clients.
     with patch.object(wire.Net, "connect", return_value=client):
-        result = await asyncio.to_thread(run.go, "loopback", {}, 8)
+        result = await asyncio.to_thread(run.go, "loopback", {}, 20 if engine else 8)
     await asyncio.wait_for(service, 5)
     server.close()
     client.close()  # idempotent
@@ -105,6 +116,12 @@ async def exercise(name, size, units, out):
         pass
     else:
         raise AssertionError("released native handle is still accessible")
+    if engine is not None:
+        cursor = desk.pointer()
+        assert result["status"] == "done" and result["errors"] == 0, result
+        assert target[1] - tall // 2 <= cursor[1] < target[1] + tall // 2, (cursor, "is not on the green stripe", [t["text"] for t in s.log if "first" in t])
+        print(f"{name} {size[0]}x{size[1]}   the model clicked {cursor}, on the green stripe   {result['seconds']} s   {result['text']}")
+        return
     assert result["status"] == "done" and result["text"] == "Stripe selected", result
     assert result["errors"] == 0 and len(received) == 2 and received[1] > received[0]
     turns = [t for t in s.log if "first" in t]
@@ -120,8 +137,15 @@ async def check(out):
         ("inkling", (1280, 736), (1279, 735)),
         ("deepseek", (1600, 896), (999, 999)),
         ("glimmer", (1344, 896), (999, 999)),
+        ("ninfer", (1280, 736), (1279, 735)),
     ]:
         await exercise(name, size, units, Path(out))
+
+
+def on_xvfb(code, *args):
+    """Run Python code with a virtual display of its own; the code finds this file and `args` in sys.argv."""
+    cmd = ["xvfb-run", "-a", "-s", "-screen 0 1280x736x24 -nolisten tcp", sys.executable, "-I", "-B", "-c", code, str(Path(__file__).resolve()), *args]
+    subprocess.run(cmd, check=True, env={k: v for k, v in os.environ.items() if k not in ("DISPLAY", "XAUTHORITY", "LIVE_KEY", "LIVENET_LIB")})
 
 
 def main():
@@ -131,12 +155,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         out = args.out or Path(tmp) / "reports"
         out.mkdir(parents=True)
-        cmd = ["xvfb-run", "-a", "-s", "-screen 0 1280x736x24 -nolisten tcp",
-               sys.executable, "-I", "-B", "-c",
-               "import runpy,sys,asyncio; asyncio.run(runpy.run_path(sys.argv[1])['check'](sys.argv[2]))",
-               str(Path(__file__).resolve()), str(out.resolve())]
-        subprocess.run(cmd, check=True, env={k: v for k, v in os.environ.items()
-                                             if k not in ("DISPLAY", "XAUTHORITY", "LIVE_KEY", "LIVENET_LIB")})
+        on_xvfb("import runpy,sys,asyncio; asyncio.run(runpy.run_path(sys.argv[1])['check'](sys.argv[2]))", str(out.resolve()))
 
 
 if __name__ == "__main__":

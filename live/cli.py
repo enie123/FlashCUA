@@ -84,6 +84,7 @@ class Run:
             elif "turn" in d: self.log("turn", **d["turn"])
             elif "resync" in d: self.resync = True; self.log("resync", **d)
             elif "stuck" in d: self.log("stuck", **d); self.finish("stuck")
+            elif "error" in d: self.log("server", **d); self.finish("server error", d["error"])
             else: self.log("server", **d)
 
     def on_act(self, n, frame, fin, text, t):
@@ -247,7 +248,7 @@ def endpoint(a):
     if a.relay: return a.relay
     p = Path(os.getenv("LIVE_RUN", HERE / ".run")) / "endpoint"
     if p.exists(): return p.read_text().strip()
-    sys.exit("no server: give --relay, or start one with live/serve.sh")
+    sys.exit("no server: give --relay, or start one with live/local.sh (a ninfer server on this machine) or live/serve.sh (Modal)")
 
 
 def slug(s): return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")[:40] or "task"

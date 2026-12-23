@@ -17,6 +17,24 @@ python tools/check_launchers.py
 
 The unit tests compare the Python and Swift action parsers when `swiftc` is available. To repeat the [virtual desktop check](../tools/check_desktop.py) without saving reports, run `python tools/check_desktop.py`. It creates a private X11 display and exercises the Rust transport, session loop, streaming parser and Linux client with scripted model replies.
 
+## Check the local ninfer profile
+
+The unit tests and the virtual desktop check cover [ninfer.py](../live/ninfer.py) without a GPU. With a ninfer server running, this checks it against the real model in about a minute:
+
+```bash
+.venv/bin/python tools/check_ninfer.py --desktop
+```
+
+It reports the speed of typed text with and without the action grammar, then the accuracy, reused tokens and latency of a session long enough to rewrite its history. `--desktop` also has the model click a stripe on a private X11 display. The requests compete with the server's other users.
+
+To see where the time of a turn goes, give [ninfer_stages.py](../tools/ninfer_stages.py) the ninfer server's log. [Latency by stage](latency.md) has the results.
+
+```bash
+.venv/bin/python tools/ninfer_stages.py --log path/to/ninfer.log --size 1920x1088
+```
+
+Keep repeated characters in the grammar as `[...]*`. With one rule per character, typed text fell from about 400 to as low as 9 tokens per second.
+
 ## Reconstruct the vLLM changes
 
 Each profile combines a pinned upstream revision with committed patches. [The manifest](../tools/overlays.json) records the input and output hashes. `python tools/prepare.py live` prepares the Live sources. `all` also builds `glimmer`, `v1`, `kit`, `reference`, and `v0`. Install the resulting replacement files over the specified vLLM build.
@@ -51,7 +69,7 @@ The first script builds the Qwen4 verify kernel for B200 and B300 and five Glimm
 
 | Directory | What to look for |
 | --- | --- |
-| [live](../live/README.md) | Server, session state, ahead-of-time history compaction, Rust transport, macOS and Linux clients, replay and session viewer |
+| [live](../live/README.md) | Server, session state, local ninfer engine, ahead-of-time history compaction, Rust transport, macOS and Linux clients, replay and session viewer |
 | [q4](../q4/) | Qwen4 kernels, weight packing, speculative decoding and profiling |
 | [inkling](../inkling/) | Inkling 2 Small, replay, Tinker and stock vLLM comparisons |
 | [deepseek](../deepseek/) | DeepSeek serving profiles, replay, grounding checks, dev sandbox and trace summaries |

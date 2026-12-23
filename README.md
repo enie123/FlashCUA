@@ -42,7 +42,25 @@ live/net/build.sh
 python tools/check_desktop.py --out .build/demo
 ```
 
-All four profiles should click the green stripe at **`(511, 413)`**. Open `.build/demo/qwen4/index.html` in a browser to inspect the frames and actions. Use a new output directory for each run, or omit `--out` to discard the reports.
+All five profiles should click the green stripe at **`(511, 413)`**. Open `.build/demo/qwen4/index.html` in a browser to inspect the frames and actions. Use a new output directory for each run, or omit `--out` to discard the reports.
+
+### Run it locally with ninfer
+
+With a [ninfer](https://github.com/Neroued/ninfer) server for Qwen4-35B-A3B running on this machine (with vision, and DFlash2 for speculative decoding), you need no Modal account, vLLM or PyTorch. FlashCUA only sends it requests. The server must have the route `/v1/chat/serialized`, which upstream ninfer does not have: [build it from the branch `flashcua-live`](live/README.md#run-locally-with-ninfer).
+
+```bash
+live/local.sh setup     # once: Python packages in .venv, and the Rust link
+live/local.sh           # serve until Ctrl-C; expects ninfer at http://127.0.0.1:8000
+```
+
+From another terminal, give the model a virtual X11 display of its own, or use `--display :0` for a real one:
+
+```bash
+.venv/bin/python live/cli.py run "Click the center of the screen, then finish." \
+  --xvfb 1280x736 --timeout 30
+```
+
+The [Live guide](live/README.md#run-locally-with-ninfer) covers settings, limits and measured latency. [Latency by stage](docs/latency.md) compares it with the original on a B300.
 
 ### Run Qwen4 on a live desktop
 

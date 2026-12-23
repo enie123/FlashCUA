@@ -7,12 +7,14 @@ import asyncio
 import dataclasses
 import json
 import re
+import secrets
 import threading
 import time
 import zlib
 from pathlib import Path
 
-import torch
+try: import torch
+except ImportError: torch = None          # (only for the engines that run in vLLM; ninfer.py does without it)
 
 import wire
 
@@ -393,13 +395,30 @@ class Context:
         if tail: turn(upto, frame, say, stamp, True, True)
         return ids, at, seen
 
+    def reply(self, text, toks, act, thought):
+        """An answer as the history keeps it. text, toks: what came; act: the program as it was understood; thought: what came before it"""
+        c = self; answer = text.partition(c.mark)[2] if c.effort != "off" else c.lead + text
+        if c.format == "glimmer": return c.enc(" to=user<|message|>" + act) + [c.end]          # (its template keeps only the answer of an earlier turn)
+        if c.format == "inkling":                                                            # (as it was understood, in the template's own form; what follows the tail)
+            a = act[len(c.lead):] if c.lead and act.startswith(c.lead) else act
+            return c.enc((thought + "<|end_message|><|message_model|><|content_text|>" if c.effort != "off" else "") + a + "<|end_message|>") + [c.end]
+        if getattr(c, "calls", False): return c.enc(ds_dsml(answer)) + [c.end]               # (its calls as its encoding writes them; its thinking dropped)
+        if c.format == "deepseek":
+            # The prompt may already contain the opening «. Store it only once.
+            a = act[len(c.lead):] if c.lead and act.startswith(c.lead) else act
+            return c.enc((thought + "</think>" if c.effort != "off" else "") + ds_history(a)) + [c.end]
+        if act != answer and "«" in act: return c.enc((thought + "</think>" if c.effort != "off" else "") + act) + [c.end]        # (in the history as it was understood)
+        return toks
+
 
 class Session:
+    Context = Context
+
     def __init__(self, engine, link, frames, o):
         self.engine, self.link, self.frames, self.o, self.loop = engine, link, frames, o, asyncio.get_running_loop()
-        self.ctx = Context(frames)
+        self.ctx = self.Context(frames)
         self.latest = None; self.used = -1; self.said = []; self.wake = asyncio.Event(); self.closed = False; self.resting = True; self.prose = 0; self.hold = 0.0
-        self.acts = []; self.n = 0; self.name = f"live{time.time_ns():x}"; self.pix = None; self.log = []; self.nreq = 0; self.next = None; self.settle = float(o.get("settle_ms", 0))
+        self.acts = []; self.n = 0; self.name = f"live{secrets.token_hex(12)}"; self.pix = None; self.log = []; self.nreq = 0; self.next = None; self.settle = float(o.get("settle_ms", 0))
         self.base = (0, 0.0); self.errors = {}; self.dumping = []; self.ahead_done = None; self.shrunk = None; self.gaps = []; self.prime_ms = 60.0; self.last_end = 0.0
         if id(self.ctx.tok) not in DUMP_TOK: import copy; DUMP_TOK[id(self.ctx.tok)] = copy.deepcopy(self.ctx.tok)     # (the dump decodes in a thread: a tokenizer of its own)
         self.pressed = []                                                                  # what keydown! and mousedown! hold down now, for the screenshots to say
@@ -624,18 +643,8 @@ class Session:
         act[2] = True; self._send(); t_end = now(); body = act[3].partition("«")[2].strip(); thought = text.partition(c.mark)[0] if c.effort != "off" else ""
         if c.format == "inkling": thought = thought.partition("<|end_message|>")[0]
         if not toks or toks[-1] != c.end: toks.append(c.end)
-        made = len(toks)                                                                     # (what it wrote; the history may keep less)
-        answer = text.partition(c.mark)[2] if c.effort != "off" else c.lead + text
-        if c.format == "glimmer": toks = c.enc(" to=user<|message|>" + act[3]) + [c.end]       # (its template keeps only the answer of an earlier turn)
-        elif c.format == "inkling":                                                          # (as it was understood, in the template's own form; what follows the tail)
-            a = act[3][len(c.lead):] if c.lead and act[3].startswith(c.lead) else act[3]
-            toks = c.enc((thought + "<|end_message|><|message_model|><|content_text|>" if c.effort != "off" else "") + a + "<|end_message|>") + [c.end]
-        elif getattr(c, "calls", False): toks = c.enc(ds_dsml(answer)) + [c.end]             # (its calls as its encoding writes them; its thinking dropped)
-        elif c.format == "deepseek":
-            # The prompt may already contain the opening «. Store it only once.
-            a = act[3][len(c.lead):] if c.lead and act[3].startswith(c.lead) else act[3]
-            toks = c.enc((thought + "</think>" if c.effort != "off" else "") + ds_history(a)) + [c.end]
-        elif act[3] != answer and "«" in act[3]: toks = c.enc((thought + "</think>" if c.effort != "off" else "") + act[3]) + [c.end]        # (in the history as it was understood)
+        made = getattr(out, "made", 0) or len(toks)                                          # (what it wrote; the history may keep less)
+        toks = c.reply(text, toks, act[3], thought)
         if "«" not in act[3]: self.errors.setdefault(self.n, []).append(NOTHING)
         idle = body == "noop!»"; evs = re.findall(r'(?:^|>)\s*([a-z]+)!((?:"[^"]*"|[^>»"])*)', body)
         draw = bool(evs) and all(n in DRAW for n, _ in evs)                                 # (drawings change nothing in the screenshots: no waiting for them)
@@ -650,7 +659,7 @@ class Session:
         if not idle or say or self.keep_waits: c.turns.append(Turn(f, say, toks, stamp, await small if small else None))   # a wait stays too (what it saw while waiting is remembered); the screenshot in it from now on small
         if re.search(r"(^|[>«])(done|fail|answer)!", "«" + body): self.resting = True
         self.hold = t_end + (0 if idle else self.settle)                               # (a pause!, should one come, holds nothing up: the next picture is there in a moment anyway)
-        rec = dict(start=t_turn, cached=cached, cut=c.cut, est=c.length(), n=self.n, frame=f.n if f else None, t_cap=f.t if f else None, got=f.at if f else None, v=getattr(f, "v", None), p=t_p, first=t_first, end=t_end, text=act[3], thought=thought, tokens=made, prompt=len(ids), say=say, stamp=stamp, heard=heard, redo=redo, rtt=self.link.rtt())
+        rec = dict(start=t_turn, cached=cached, cut=c.cut, est=c.length(), n=self.n, frame=f.n if f else None, t_cap=f.t if f else None, got=f.at if f else None, v=getattr(f, "v", None), p=t_p, first=t_first, end=t_end, text=act[3], thought=thought, tokens=made, prompt=getattr(out, "prompt", 0) or len(ids), say=say, stamp=stamp, heard=heard, redo=redo, rtt=self.link.rtt())
         if self.o.get("dump", True): self.dumping.append(self.loop.run_in_executor(None, lambda r=rec, ids=ids, f=f: r.update(self._dump(ids, f))))     # (beside the loop; the session waits for it at its end)
         self.log.append(rec); self.link.send(wire.LOG, wire.ctrl(turn={k: v for k, v in rec.items() if k not in ("jpg", "asked")}))
 

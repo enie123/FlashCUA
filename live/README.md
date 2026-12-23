@@ -1,6 +1,8 @@
 # Live computer use
 
-Live has a small Swift panel on macOS and a command-line client for Linux. A Rust link transports frames, microphone samples or text, and streamed actions. The [server](server.py) feeds the newest available image and context to vLLM through [session.py](session.py). Live handles one active session. A new connection can replace an older connection.
+Live has a small Swift panel on macOS and a command-line client for Linux. A Rust link transports frames, microphone samples or text, and streamed actions. The [server](server.py) feeds the newest available image and context to the model through [session.py](session.py). The model runs in a patched vLLM on Modal, or in a [ninfer server on your own machine](#run-locally-with-ninfer). Live handles one active session. A new connection can replace an older connection.
+
+See the [architecture and live task diagrams](FLOW.md) for the path from screen capture to desktop action.
 
 ## Profiles
 
@@ -60,6 +62,48 @@ live/serve.sh stop
 
 The default run directory is `live/.run`. Set `LIVE_RUN` to an absolute path for a separate run ID, endpoint and logs. The key is shared from `live/.run/key`. The optional `MAC` setting names a machine registered with the external `ut` tool. It probes from that Mac and copies the endpoint to `~/live/endpoint.json`. Without `MAC`, probing runs on the launcher host.
 
+## Run locally with ninfer
+
+[local.sh](local.sh) runs the live server on this machine and sends the model's work to a [ninfer](https://github.com/Neroued/ninfer) server that is already running. It never starts, stops or reconfigures ninfer. Input is typed text only.
+
+ninfer must be built from the branch `flashcua-live` of its repository. That branch adds the route `/v1/chat/serialized`, which FlashCUA needs and upstream ninfer does not have. Its other routes work as before. The server must run on the same machine as `local.sh`, because screenshots reach it through shared memory.
+
+ninfer must serve Qwen4-35B-A3B with vision. Turn on speculative decoding there, for example with `--spec dflash2 --draft-tokens 7`. Then run:
+
+```bash
+live/local.sh setup
+live/local.sh
+```
+
+The launcher writes the endpoint and key that the Linux client reads, and removes the endpoint when it stops. Each start keeps its session logs in its own `live/.run/local-*` folder. Edits to the session code and to `options.json` in that folder apply to the next session.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `NINFER_URL`, `NINFER_MODEL` | `http://127.0.0.1:8000`, `qwen4-35b-a3b` | The server and its model ID |
+| `NINFER_API_KEY` | none | Sent as a bearer token |
+| `LIVE_PORT`, `LIVE_BIND` | `9000`, `127.0.0.1` | Where clients connect. By default only from this machine |
+| `LIVE_OPTIONS` | none | Session options as JSON, for example `{"dump":false}` |
+
+[ninfer.py](ninfer.py) replaces the vLLM parts of the session. The differences from the Modal profile are:
+
+- **The session writes the prompt, and ninfer tokenizes it.** A request is a list of text pieces, the tokens of earlier answers, and screenshots by name. It has the same layout as the Modal profile's prompt.
+- **Screenshots go to ninfer once, as raw pixels.** They pass through a file in `/dev/shm` that only your user can read. Later requests only name them. If ninfer has dropped one from its cache, it answers `missing_image` and the session sends the pixels again.
+- **A grammar limits each answer to one valid RIL event.** It replaces the ban on `<tool_call>`, which ninfer does not accept. `{"constrain":false}` turns it off.
+- **The history is shorter.** ninfer takes at most 32,768 image tokens in a prompt. Screenshots become small in batches of 8 (`full_keep`), and `keep` is `[24,48]`.
+- **Nothing is prepared ahead.** `ahead`, `shrink_ahead` and `prepare` are off, because ninfer keeps its state at cache marks in the prompt. While idle, a changed screen is read at most twice a second.
+
+The ninfer server can be shared. Its other users then compete for request slots, and FlashCUA's prompts can push theirs out of the cache.
+
+**Measured latency.** These figures come from four 60-turn sessions of [check_ninfer.py](../tools/check_ninfer.py) on an RTX 5090 (DFlash2, 7 draft tokens, 1280×736, low effort, otherwise idle). They leave out screen capture, transport and the click itself.
+
+| From the frame's arrival | Median of each session |
+| --- | --- |
+| To the first token, ordinary turn | 73–76 ms |
+| To the complete click, ordinary turn | 107–134 ms, depending on how much the model thinks |
+| To the first token, when a batch of screenshots becomes small | 148–197 ms |
+
+About 67 ms of the first figure is the GPU: 34 ms for the vision model and 33 ms for prefill. Everything else takes 7 to 9 ms and does not grow with the session. In three sessions sent as messages with JPEG images to the same server, the first token took 100–106 ms. [Latency by stage](../docs/latency.md) breaks this down and compares it with the original system. Text that arrives before the first token restarts the turn. That usually adds about 100 ms, and up to about 370 ms when ninfer has to continue from an older mark.
+
 ## Clients
 
 ### macOS
@@ -88,7 +132,7 @@ The panel reads `~/live/endpoint.json`, a private JSON object with string fields
 
 ## Context and timing
 
-The Live engine uses a 131,072-token limit by default. The server can prefill a frame while waiting for a request. The turn loop normally waits for the client to report an applied action before using a new frame. It can proceed after a 1.5-second fallback if the acknowledgment has not arrived.
+This section describes the Modal profiles. The [local profile](#run-locally-with-ninfer) has other defaults. The Live engine uses a 131,072-token limit by default. The server can prefill a frame while waiting for a request. The turn loop normally waits for the client to report an applied action before using a new frame. It can proceed after a 1.5-second fallback if the acknowledgment has not arrived.
 
 - Each captured turn can prepare a smaller image during generation. By default the session switches the previous batch to small images after 16 eligible screenshots. Waits are retained unless `keep_waits` is disabled.
 - `shrink_ahead` prepares the future small-image prefix in groups of four turns and handles any final remainder. It waits for at least three gap samples and compares recent gaps against measured prefill time. It skips preparation when a fresh frame or instruction is queued. The foreground turn commits the change. This predicts idle time and cannot guarantee a latency reduction.
