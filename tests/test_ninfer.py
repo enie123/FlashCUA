@@ -211,9 +211,9 @@ class HistoryTest(unittest.IsolatedAsyncioTestCase):
 
 class GrammarTest(unittest.TestCase):
     GOOD = ["click!128,128,(shift,)", "click!", "right!", "click!0,0", "double!1,2", "triple!640,12", "middle!1279,735", "move!5,5", "drag!1,2,3,4", "drag!1,2,3,4,(shift,alt)", "keydown!shift,right", "keyup!", "keyup!shift",
-            "mousedown!4,5", "mousedown!", "mouseup!", "mouseup!7,8", "scroll!-3,500,500,(ctrl,)", "scroll!10", "scroll!0,4,5", "key!ctrl,a", 'key!ctrl,"+"', 'key!"1"', "key!F5", 'type!""', 'type!"text"', r'type!"a \"b\" \\ \n \u00abc\u00bb é 你好 > , !"',
+            "mousedown!4,5", "mousedown!", "mouseup!", "mouseup!7,8", "scroll!-3,500,500,(ctrl,)", "scroll!10", "scroll!0,4,5", "key!ctrl,a", 'key!ctrl,"+"', 'key!"1"', "key!F5", 'type!"text"', 'type!"x"', r'type!"\n"', r'type!"a \"b\" \\ \n \u00abc\u00bb é 你好 > , !"',
             'answer!"42"', "noop!", 'done!"I did it."', "done!", 'fail!"no"', "point!1,2", "mark!1,2,3,4", "arrow!1,2,3,4", 'note!5,6,"here"', "clear!"]
-    BAD = ["click!1", "click!1,2,3", "click", "Click!1,2", "click!-1,2", "click!12345,2", "jump!1,2", 'type!text', 'type!"a', 'type!"a"b"', 'type!"«"', 'type!"\n"', r'type!"\q"', r'type!"\u12"', "key!", "key!1", "scroll!1,2", "noop!:", "drag!1,2", "note!1,2", 'click!1,2:noop!']
+    BAD = ["click!1", "click!1,2,3", "click", "Click!1,2", "click!-1,2", "click!12345,2", "jump!1,2", 'type!text', 'type!""', 'type!"a', 'type!"a"b"', 'type!"«"', 'type!"\n"', r'type!"\q"', r'type!"\u12"', "key!", "key!1", "scroll!1,2", "noop!:", "drag!1,2", "note!1,2", 'click!1,2:noop!']
 
     def test_events(self):
         one, many = pattern(ninfer.grammar()), pattern(ninfer.grammar(False))
@@ -221,7 +221,7 @@ class GrammarTest(unittest.TestCase):
             with self.subTest(e=e):
                 self.assertTrue(one.fullmatch(f"«{e}»")); self.assertFalse(one.fullmatch(f"«{e}")); self.assertFalse(one.fullmatch(e))
                 self.assertFalse(one.fullmatch(f"«{e}>noop!»")); self.assertTrue(many.fullmatch(f"«{e}>noop!»"))
-                steps = ril.Reader().feed(f"«{e}»"); self.assertEqual(bool(steps), e != 'type!""'); self.assertEqual([ril.problem(x) for x in steps], [None] * len(steps), steps)
+                steps = ril.Reader().feed(f"«{e}»"); self.assertTrue(steps); self.assertEqual([ril.problem(x) for x in steps], [None] * len(steps), steps)
                 self.assertEqual(session.program(f"«{e}»", True, True)[0], f"«{e}»")
         for e in self.BAD:
             with self.subTest(e=e): self.assertFalse(one.fullmatch(f"«{e}»"))

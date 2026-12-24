@@ -38,7 +38,9 @@ class NinferError(RuntimeError):
 
 def grammar(one=True):
     """RIL (prompt.txt) as GBNF: an answer is one program, with one event in it unless `one` is off. It holds for the answer only, never for the thinking.
-    Strings are written with [...]* on purpose: with a rule for each character ninfer types at 10-50 tokens/s instead of 250-400 (tools/check_ninfer.py watches this)."""
+    Strings are written with [...]* on purpose: with a rule for each character ninfer types at 10-50 tokens/s instead of 250-400 (tools/check_ninfer.py watches this).
+    type! takes no empty string. Now and then the model leaves the quotes out: type!A1:G2001. Held to a quote, it closed it at once, typed nothing, and did so again and again."""
+    plain = r'[^"\\«»\x00-\x1f]'; escape = r'"\\" (["\\/ntr] | "u" [0-9a-fA-F]{4})'
     return r'''
 root ::= "«" event %s "»"
 event ::= click | place | area | scroll | press | keyup | button | words | end | note | "noop!" | "clear!"
@@ -49,15 +51,16 @@ scroll ::= "scroll!" "-"? [0-9]{1,2} ("," xy)? held?
 press ::= ("key!" | "keydown!") keys
 keyup ::= "keyup!" keys?
 button ::= ("mousedown!" | "mouseup!") (xy held?)?
-words ::= ("type!" | "answer!") string
+words ::= "type!" "\"" (PLAIN | ESCAPE) rest | "answer!" string
 end ::= ("done!" | "fail!") string?
 note ::= "note!" xy "," string
 xy ::= [0-9]{1,4} "," [0-9]{1,4}
 held ::= ",(" keys ","? ")"
 keys ::= key ("," key)*
 key ::= [a-zA-Z_] [a-zA-Z0-9_]* | string
-string ::= "\"" [^"\\«»\x00-\x1f]* ("\\" (["\\/ntr] | "u" [0-9a-fA-F]{4}) [^"\\«»\x00-\x1f]*)* "\""
-'''.strip() % ("" if one else '(">" event)*')
+string ::= "\"" rest
+rest ::= PLAIN* (ESCAPE PLAIN*)* "\""
+'''.strip().replace("PLAIN", plain).replace("ESCAPE", escape) % ("" if one else '(">" event)*')
 
 
 # ---- the client
