@@ -14,9 +14,22 @@
   </p>
 </div>
 
-Give FlashCUA a typed or spoken instruction. A vision-language model reads your screen and streams clicks and keystrokes back to your desktop. With **Qwen4-35B-A3B on a single B300** and no additional training, we measured [**~100 ms from screen capture to action**](https://cmu-l3.github.io/blog/2026/flashcua/#overview) on short turns.
+> ## This fork runs locally on a single RTX 5090
+>
+> The same Qwen4-35B-A3B model, on your own machine. No cloud, no Modal account and no vLLM. You can also talk to it, and interrupt it while it works.
+>
+> | | This fork, one RTX 5090 | Original, one B300 |
+> | --- | ---: | ---: |
+> | From screenshot to finished click, 1280×736 | **118 ms** | not published |
+> | From screenshot to finished click, 1080p | **252 ms** | ~100 ms |
+> | OSWorld-50, average score | **73.6%** (3 runs) | 75.8% |
+> | OSWorld-50, median time for a task | **12.7 s** | 6.4 s |
+>
+> **[Run it locally](#run-it-locally-with-ninfer)** · **[What changed, all results and their limits](#on-one-rtx-5090-changes-and-results)** · **[Talk to it](live/README.md#talk-to-it-on-linux)**
+>
+> It needs Linux and [our fork of ninfer](https://github.com/enie123/ninfer/tree/flashcua-live). This is a fork of [FlashCUA](https://github.com/Pranjal2041/FlashCUA) by Pranjal Aggarwal and Sean Welleck. Except for the local parts, everything below is their work.
 
-This fork also runs on **one RTX 5090 without a cloud**: [what changed and how it performs](#on-one-rtx-5090-changes-and-results).
+Give FlashCUA a typed or spoken instruction. A vision-language model reads your screen and streams clicks and keystrokes back to your desktop. With **Qwen4-35B-A3B on a single B300** and no additional training, the original authors measured [**~100 ms from screen capture to action**](https://cmu-l3.github.io/blog/2026/flashcua/#overview) on short turns.
 
 [![FlashCUA and Skydive playing Human Benchmark Aim Trainer side by side at normal speed](docs/aim-trainer.gif)](https://cmu-l3.github.io/blog/2026/flashcua/#qual-aim)
 
