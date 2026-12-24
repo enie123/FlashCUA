@@ -33,7 +33,7 @@ Try a click on a private virtual desktop. This uses the real client, transport a
 Use Linux x86-64 with Python 3.12, Git, Bash, a C compiler, current stable Rust with Cargo, `Xvfb`, `xvfb-run` and `xauth`.
 
 ```bash
-git clone https://github.com/Pranjal2041/FlashCUA.git
+git clone -b ninfer-local https://github.com/enie123/FlashCUA.git
 cd FlashCUA
 python3.12 -m venv .venv
 source .venv/bin/activate
@@ -48,7 +48,7 @@ All five profiles should click the green stripe at **`(511, 413)`**. Open `.buil
 
 ### Run it locally with ninfer
 
-With a [ninfer](https://github.com/Neroued/ninfer) server for Qwen4-35B-A3B running on this machine (with vision, and DFlash2 for speculative decoding), you need no Modal account, vLLM or PyTorch. FlashCUA only sends it requests. The server must have the route `/v1/chat/serialized`, which upstream ninfer does not have: [build it from the branch `flashcua-live`](live/README.md#run-locally-with-ninfer).
+With a [ninfer](https://github.com/Neroued/ninfer) server for Qwen4-35B-A3B running on this machine (with vision, and DFlash2 for speculative decoding), you need no Modal account, vLLM or PyTorch. FlashCUA only sends it requests. The server must have the route `/v1/chat/serialized`, which upstream ninfer does not have: [build it from our fork](live/README.md#run-locally-with-ninfer).
 
 ```bash
 live/local.sh setup     # once: Python packages in .venv, and the Rust link
@@ -127,11 +127,11 @@ This fork runs FlashCUA with Qwen4-35B-A3B on a single RTX 5090, without a cloud
 | Action grammar | Limits each answer to one valid action. It also rules out typing an empty text, which the model sometimes repeated without end | [ninfer.py](live/ninfer.py) |
 | Talk mode | One open session that you speak to and can interrupt | [Talk to it](live/README.md#talk-to-it-on-linux) |
 | Shorter pauses | Old screenshots are collapsed after about 210 steps, not 24, and mostly while the session is idle | [Run locally](live/README.md#run-locally-with-ninfer) |
-| 40 ms wait | The Linux client lets the screen redraw after an action before it takes the next screenshot. This wait is part of every time below | [Why](live/README.md#the-40-ms-wait-after-each-action) |
+| 40 ms wait | The Linux client lets the screen redraw after an action before it takes the next screenshot. It counts in the OSWorld-50 times and in the last Aim Trainer column. The latency of one turn leaves it out | [Why](live/README.md#the-40-ms-wait-after-each-action) |
 | Thinking limit | `{"max_thinking":400}` ends a thought after 400 tokens. Off by default, see the results | [Run locally](live/README.md#run-locally-with-ninfer) |
 | OSWorld-50 | Scripts that run the benchmark on this machine, with fast screenshots and input | [tools/osworld](tools/osworld/README.md) |
 
-ninfer needs changes too: the route `/v1/chat/serialized` and, for the thinking limit, the field `thinking_budget` in it. They are on its branch `flashcua-live`.
+ninfer needs changes too: the route `/v1/chat/serialized` and, for the thinking limit, the field `thinking_budget` in it. They are on the branch `flashcua-live` of [our fork](https://github.com/enie123/ninfer/tree/flashcua-live).
 
 ### OSWorld-50
 
@@ -151,7 +151,7 @@ ninfer needs changes too: the route `/v1/chat/serialized` and, for the thinking 
 - **Time:** a typical task takes about twice as long as on the B300, and the average is 2.4 times as long.
 - **Thinking limit:** without it, 342 answers in 150 tasks thought up to the 1,500-token maximum and then did nothing. The limit ends that, but the model then takes about a quarter more steps. The differences in score and time are within chance, so it stays off.
 - **1280×736:** the first token comes after 85 ms, not 189 ms, but tasks do not get reliably faster. Spreadsheets suffer most: 12 of 30 passed, against 18 of 30 at 1920×1088. All other tasks passed about as often (84 and 87 of 120). The differences in total score (-6.7 points, 95% interval -16.0 to +2.8) and time are within chance.
-- **Conditions differed a little.** The last two columns use a faster PNG packer, which saves about 25 ms for each screenshot. Runs 2 and 3 at 1280×736 shared the machine with other work and used a 4 GiB model cache, not 6 GiB. The model's own speed was the same as in run 1.
+- **Conditions differed a little.** The last two columns use a faster PNG packer, which saves about 25 ms for each screenshot. Runs 2 and 3 at 1280×736 shared the machine with other work and used a 4 GiB model cache, not 6 GiB. The model's own speed was about the same as in run 1 (474 and 527 tokens/s against 495).
 - **Do not read these as leaderboard results.** Our copy of the benchmark has faster input and screenshots, two corrections to its setup and a limit of five minutes for a task. [What differs](tools/osworld/README.md#what-differs-from-the-published-run).
 
 **Why ours takes longer.** Average time for a task in the three runs at 1920×1088 without the limit:
@@ -190,7 +190,7 @@ The totals are sums of the stages. "Everything else" includes a network only on 
 | Time per target, median | 374 ms | 326 ms | **165 ms** |
 | 95% interval | 331–407 ms | 284–346 ms | 160–176 ms |
 
-Do not compare 165 ms with the 219 ms above. That was measured at 1080p, over a network and on other hardware.
+Do not compare 165 ms with the 219 ms above. That was measured on other hardware, and the post does not give the screen size or the connection.
 
 ### Click accuracy and the cache format
 
@@ -209,9 +209,9 @@ Share of answers that hit a button on synthetic screens, by the format of ninfer
 ```bash
 .venv/bin/python tools/check_ninfer.py --desktop          # accuracy and latency, about a minute
 .venv/bin/python tools/ninfer_stages.py --log ninfer.log  # latency by stage
-tools/osworld/run.sh setup                                # OSWorld-50: once, 60 GB of disk
-tools/osworld/run.sh first                                # all 50 tasks, about 46 minutes
 ```
+
+OSWorld-50 needs Docker and 60 GB of disk: [setup and runs](tools/osworld/README.md).
 
 ## Citation
 

@@ -273,6 +273,7 @@ esac
         r = self.script("toggle"); self.assertEqual(r.returncode, 1); self.assertIn("not running", (self.dir / "notes").read_text()); self.assertEqual(self.left(), [])
         self.assertEqual(self.script("stop").returncode, 1); self.assertEqual(self.script("nonsense").returncode, 2)
         with talk.serve(lambda m: None):
+            r = self.script("toggle", AUDIO_BIN="/nowhere/audio"); self.assertEqual(r.returncode, 1); self.assertIn("AUDIO_BIN", r.stderr); self.assertEqual(self.left(), [])      # (said before anyone has spoken)
             self.script("toggle"); time.sleep(.1); r = self.script("toggle", AUDIO_BIN="/bin/false")
             self.assertEqual(r.returncode, 1); self.assertIn("could not be transcribed", r.stdout); self.assertEqual(self.left(), [])
 

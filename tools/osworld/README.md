@@ -3,11 +3,12 @@
 [CUA-Speedrun](https://github.com/cua-speedrun/cua-speedrun) runs 50 tasks of OSWorld in virtual desktops and measures score and time. These files connect FlashCUA with a local ninfer server to version 0.3.14, the one that was current when FlashCUA's own result was published.
 
 ```bash
-tools/osworld/run.sh setup                      # once; needs 60 GB of disk while it prepares, 45 GB afterwards. With Docker, /dev/kvm and uv; no root
-uv pip install --python .venv/bin/python requests
+tools/osworld/run.sh setup                      # once; needs 60 GB of disk while it prepares, 45 GB afterwards. With Docker, /dev/kvm, uv and /usr/bin/python3.12; no root
 live/local.sh                                   # in another shell, see ../../live/README.md
-tools/osworld/run.sh first                      # all 50 tasks, about 50 minutes and 10 GB; or: run.sh try gimp vlc
+tools/osworld/run.sh first                      # all 50 tasks, about 46 minutes and 10 GB; or: run.sh try gimp vlc
 ```
+
+The container uses `.venv`, which must come from `/usr/bin/python3.12`, not from a Python that uv downloaded. The tasks' files are served at Docker's usual address `172.17.0.1:8899`. If your Docker has another one, set `OSWORLD_FILES`, for example to `10.0.0.1:8899`.
 
 Options for a run, all off by default:
 

@@ -66,7 +66,7 @@ The default run directory is `live/.run`. Set `LIVE_RUN` to an absolute path for
 
 [local.sh](local.sh) runs the live server on this machine and sends the model's work to a [ninfer](https://github.com/Neroued/ninfer) server that is already running. It never starts, stops or reconfigures ninfer. Input is text: typed, or spoken with [talk.sh](#talk-to-it-on-linux).
 
-ninfer must be built from the branch `flashcua-live` of its repository. That branch adds the route `/v1/chat/serialized`, which FlashCUA needs and upstream ninfer does not have. Its other routes work as before. The server must run on the same machine as `local.sh`, because screenshots reach it through shared memory.
+ninfer must be built from the branch `flashcua-live` of our fork (`git clone -b flashcua-live https://github.com/enie123/ninfer.git`). That branch adds the route `/v1/chat/serialized`, which FlashCUA needs and upstream ninfer does not have. Its other routes work as before. The server must run on the same machine and as the same user as `local.sh`, and not in a container, because screenshots reach it through shared memory.
 
 ninfer must serve Qwen4-35B-A3B with vision. Turn on speculative decoding there, for example with `--spec dflash2 --draft-tokens 7`. Give it a context of 128,000 tokens or more (`--max-context 131072`): its default of 8,192 is too small, and with less the session forgets earlier. Below 16,384 the launcher refuses to start. Then run:
 
@@ -173,11 +173,11 @@ The panel reads `~/live/endpoint.json`, a private JSON object with string fields
 
 The wait alone saves 140 ms per target on average (95% interval 111 to 170, p < 0.001 in a permutation test). It almost halves the steps, because one look per target is enough. All of this is one page and one machine, so it says little about other programs.
 
-Do not compare these times with the 219 ms in the [main README](../README.md). That was measured on other hardware, over a network and at 1080p. In an earlier typing test a wait of 50 ms brought no benefit: 0.62 s per task instead of 0.57 s.
+Do not compare these times with the 219 ms in the [main README](../README.md). That was measured on other hardware, and the post does not give the screen size or the connection. In an earlier typing test a wait of 50 ms brought no benefit: 0.62 s per task instead of 0.57 s.
 
 ### Talk to it on Linux
 
-[talk.sh](talk.sh) starts everything for talk mode on this machine: the live server of [local.sh](local.sh) unless one runs, a separate desktop in a window, Firefox in it, and `cli.py talk`. Ctrl-C or closing the window ends what it started. You need `Xephyr` and `openbox` (`sudo apt install xserver-xephyr openbox`) and PipeWire's `pw-record`.
+[talk.sh](talk.sh) starts everything for talk mode on this machine: the live server of [local.sh](local.sh) unless one runs, a separate desktop in a window, Firefox in it, and `cli.py talk`. Ctrl-C or closing the window ends what it started. You need `Xephyr` and `openbox` (`sudo apt install xserver-xephyr openbox`) and PipeWire's `pw-record`. To speak, you also need a program that turns a recording into text. None is included: set `AUDIO_BIN` to yours (see the table below). Without one you can type.
 
 ```bash
 live/talk.sh

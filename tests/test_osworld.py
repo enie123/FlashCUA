@@ -50,6 +50,12 @@ class Actions(unittest.TestCase):
         self.assertEqual(self.carry_out("«keydown!shift,a»", "«click!0,0,(shift,)»", "«done!\"x\"»")[0],
                          [[{"keyboard": {"key_down": "shift"}}, {"keyboard": {"key_down": "a"}}], [{"mouse": {"left_click": [0, 0]}}], [{"keyboard": {"key_up": "a"}}, {"keyboard": {"key_up": "shift"}}]])
 
+    def test_a_held_mouse_button_is_let_go_at_the_end(self):
+        up = [{"mouse": {"buttons": {"left_up": True}}}]
+        self.assertEqual(self.carry_out("«mousedown!0,0»", "«move!999,999»", "«done!»")[0][-1], up)
+        sent, h = self.carry_out("«mousedown!0,0»"); h._let_go(); self.assertEqual(sent[-1], up)
+        self.assertEqual(len(self.carry_out("«mousedown!0,0»", "«mouseup!9,9»", "«done!»")[0]), 2)
+
 
 class Screenshots(unittest.TestCase):
     def test_the_fast_png_has_the_same_pixels(self):

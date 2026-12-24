@@ -13,7 +13,7 @@ export LIVENET="${LIVENET_LIB:-${CARGO_TARGET_DIR:-$ROOT/.target}/release/libliv
 case "${1:-serve}" in
   setup)
     if command -v uv >/dev/null; then
-      [[ -x "$PY" ]] || uv venv --python 3.12 "$VENV"
+      [[ -x "$PY" ]] || uv venv --no-managed-python --python 3.12 "$VENV"
       uv pip install --python "$PY" -r "$ROOT/tools/requirements-ninfer.txt"
     else
       [[ -x "$PY" ]] || python3.12 -m venv "$VENV"

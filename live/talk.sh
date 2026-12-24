@@ -40,6 +40,7 @@ toggle() {
       if [[ -n "$(find "$WAV" -size +1k -mmin -1 2>/dev/null)" ]]; then note "Too long" "Only the first ${MAX_REC_SECS:-300} s were recorded"; hear; return; fi      # (just now: this press was meant to send it)
       rm -f "$WAV"
     fi
+    [[ -x "$AUDIO_BIN" ]] || { note "Not listening" "no $AUDIO_BIN (set AUDIO_BIN)" >&2; exit 1; }
     WAV="$RT/flashcua-talk-$$.wav"
     timeout -s INT -k 5 "${MAX_REC_SECS:-300}" pw-record --rate 16000 --channels 1 --format s16 "$WAV" </dev/null >/dev/null 2>&1 &
     PID=$!; echo "$PID $WAV" > "$REC"; disown "$PID"

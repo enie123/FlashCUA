@@ -74,7 +74,7 @@ sequenceDiagram
 
 **Why the click can happen early.** [RIL](prompt.txt) is the command language for desktop actions. The server sends the action text generated so far. The client reads only the new portion and executes each complete step as it arrives. A repeated packet therefore does not trigger a second click.
 
-**How the loop avoids stale screens.** The client reports step timing separately from the last fully applied action ID carried by each frame. For an ordinary follow-up, [the session](session.py#L539) waits for an unused frame whose ID shows the previous action was applied. After 1.5 seconds it can accept a newer frame without that confirmation. A new instruction can also trigger a turn before a fresh frame arrives.
+**How the loop avoids stale screens.** The client reports step timing separately from the last fully applied action ID carried by each frame. For an ordinary follow-up, [the session](session.py#L546) waits for an unused frame whose ID shows the previous action was applied. After 1.5 seconds it can accept a newer frame without that confirmation. A new instruction can also trigger a turn before a fresh frame arrives.
 
 ## 3. The same loop on one machine with ninfer
 

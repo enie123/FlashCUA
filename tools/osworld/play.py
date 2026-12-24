@@ -49,7 +49,7 @@ class Remote(Hands):
     def __init__(self, computer, desk):
         import queue
         self.computer, self.desk, self.units, self.at, self.typed, self.spent = computer, desk, (999.0, 999.0), None, "", []
-        self.q, self.epoch, self.lock, self.held = queue.Queue(), 0, threading.Lock(), []
+        self.q, self.epoch, self.lock, self.held, self.mouse_held = queue.Queue(), 0, threading.Lock(), [], False
         threading.Thread(target=self._loop, daemon=True, name="hands").start()
 
     def send(self, *actions):
@@ -83,12 +83,14 @@ class Remote(Hands):
         elif n == "keydown": new = [k for k in map(self.key, a) if k not in self.held]; self.held += new; do = [{"keyboard": {"key_down": k}} for k in new]
         elif n in ("keyup", "done", "fail"):
             up = [k for k in self.held if not a or n != "keyup" or k in map(self.key, a)]; self.held = [k for k in self.held if k not in up]; do = [{"keyboard": {"key_up": k}} for k in reversed(up)]
+        if n in ("done", "fail") and self.mouse_held: do.append({"mouse": {"buttons": {"left_up": True}}}); self.mouse_held = False
+        if n in ("mousedown", "mouseup", "click", "double", "triple", "drag"): self.mouse_held = n == "mousedown"
         if not do: return
         mods = [self.key(k) for k in held if self.key(k) not in self.held]
         self.send(*({"keyboard": {"key_down": k}} for k in mods), *do, *({"keyboard": {"key_up": k}} for k in reversed(mods)))
         if xy: self.at = tuple(xy)
 
-    def _let_go(self): self.typed = ""; self._act("keyup", [], [])
+    def _let_go(self): self.typed = ""; self._act("done", [], [])
 
 
 def check(relay):
