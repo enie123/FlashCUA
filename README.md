@@ -28,6 +28,10 @@
 >
 > The Aim Trainer setups differ, so that row does not show which system is faster. Ours is the median of 19 games on one machine without a network, and includes a 40 ms wait after each click that we tuned on this game.
 >
+> ![FlashCUA plays Human Benchmark's Aim Trainer on one RTX 5090 at normal speed and scores 157 ms](docs/aim-trainer-5090.gif)
+>
+> **Aim Trainer at 1× speed, on one RTX 5090.** The middle one of five games recorded in a row: 157 ms per target at 1280×736, including a 40 ms wait after each click.
+>
 > **[Run it locally](#run-it-locally-with-ninfer)** · **[What changed, all results and their limits](#on-one-rtx-5090-changes-and-results)** · **[Talk to it](live/README.md#talk-to-it-on-linux)**
 >
 > It needs Linux and [our fork of ninfer](https://github.com/enie123/ninfer/tree/flashcua-live). This is a fork of [FlashCUA](https://github.com/Pranjal2041/FlashCUA) by Pranjal Aggarwal and Sean Welleck. Except for the local parts, everything below is their work.
@@ -36,7 +40,7 @@ Give FlashCUA a typed or spoken instruction. A vision-language model reads your 
 
 [![FlashCUA and Skydive playing Human Benchmark Aim Trainer side by side at normal speed](docs/aim-trainer.gif)](https://cmu-l3.github.io/blog/2026/flashcua/#qual-aim)
 
-**Aim Trainer at 1× speed.** Across 30 targets, FlashCUA averaged **219 ms per target** with Qwen4, compared with **504 ms** for Skydive. The next target appears only after a hit, so the [game clock](https://cmu-l3.github.io/blog/2026/flashcua/#results-reaction) also includes the wait for the browser to draw it and the client to capture it.
+**Aim Trainer at 1× speed, the original on a B300.** Across 30 targets, FlashCUA averaged **219 ms per target** with Qwen4, compared with **504 ms** for Skydive. The next target appears only after a hit, so the [game clock](https://cmu-l3.github.io/blog/2026/flashcua/#results-reaction) also includes the wait for the browser to draw it and the client to capture it.
 
 **More demos** &nbsp; [Search Google Flights](https://cmu-l3.github.io/blog/2026/flashcua/#qual-flights) · [Write a 2,000-word story in 15.2 seconds](https://cmu-l3.github.io/blog/2026/flashcua/#qual-story)
 
