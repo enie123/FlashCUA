@@ -22,8 +22,11 @@
 > | --- | ---: | ---: |
 > | From screenshot to finished click, 1280×736 | **118 ms** | not published |
 > | From screenshot to finished click, 1080p | **252 ms** | ~100 ms |
+> | [Aim Trainer](#aim-trainer), time per target | **165 ms** (1280×736) | 219 ms (setup not published) |
 > | OSWorld-50, average score | **73.6%** (3 runs) | 75.8% |
 > | OSWorld-50, median time for a task | **12.7 s** | 6.4 s |
+>
+> The Aim Trainer setups differ, so that row does not show which system is faster. Ours is the median of 19 games on one machine without a network, and includes a 40 ms wait after each click that we tuned on this game.
 >
 > **[Run it locally](#run-it-locally-with-ninfer)** · **[What changed, all results and their limits](#on-one-rtx-5090-changes-and-results)** · **[Talk to it](live/README.md#talk-to-it-on-linux)**
 >
@@ -203,7 +206,7 @@ The totals are sums of the stages. "Everything else" includes a network only on 
 | Time per target, median | 374 ms | 326 ms | **165 ms** |
 | 95% interval | 331–407 ms | 284–346 ms | 160–176 ms |
 
-Do not compare 165 ms with the 219 ms above. That was measured on other hardware, and the post does not give the screen size or the connection.
+The 165 ms do not show that this fork is faster than the original with its 219 ms. That was measured on other hardware, and the post does not give the screen size or the connection. We also chose the 40 ms wait on this very page.
 
 ### Click accuracy and the cache format
 

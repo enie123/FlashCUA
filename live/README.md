@@ -173,7 +173,7 @@ The panel reads `~/live/endpoint.json`, a private JSON object with string fields
 
 The wait alone saves 140 ms per target on average (95% interval 111 to 170, p < 0.001 in a permutation test). It almost halves the steps, because one look per target is enough. All of this is one page and one machine, so it says little about other programs.
 
-Do not compare these times with the 219 ms in the [main README](../README.md). That was measured on other hardware, and the post does not give the screen size or the connection. In an earlier typing test a wait of 50 ms brought no benefit: 0.62 s per task instead of 0.57 s.
+These times do not show that the local profile is faster than the original with the 219 ms in the [main README](../README.md). That was measured on other hardware, and the post does not give the screen size or the connection. In an earlier typing test a wait of 50 ms brought no benefit: 0.62 s per task instead of 0.57 s.
 
 ### Talk to it on Linux
 
