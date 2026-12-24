@@ -22,11 +22,12 @@
 > | --- | ---: | ---: |
 > | From screenshot to finished click, 1280×736 | **118 ms** | not published |
 > | From screenshot to finished click, 1080p | **252 ms** | ~100 ms |
-> | [Aim Trainer](#aim-trainer), time per target | **165 ms** (1280×736) | 219 ms (setup not published) |
+> | [Aim Trainer](#aim-trainer), time per target, 1280×736 | **165 ms** | 219 ms (screen size not published) |
+> | [Aim Trainer](#aim-trainer), time per target, 1080p | **279 ms** | 219 ms (the same figure) |
 > | OSWorld-50, average score | **73.6%** (3 runs) | 75.8% |
 > | OSWorld-50, median time for a task | **12.7 s** | 6.4 s |
 >
-> The Aim Trainer setups differ, so that row does not show which system is faster. Ours is the median of 19 games on one machine without a network, and includes a 40 ms wait after each click that we tuned on this game.
+> The Aim Trainer setups differ, so those rows do not show which system is faster. Ours are medians of 19 games at 1280×736 and 16 at 1080p, on one machine without a network. They include a 40 ms wait after each click that we tuned on this game at 1280×736.
 >
 > ![FlashCUA plays Human Benchmark's Aim Trainer on one RTX 5090 at normal speed and scores 157 ms](docs/aim-trainer-5090.gif)
 >
@@ -211,6 +212,8 @@ The totals are sums of the stages. "Everything else" includes a network only on 
 | 95% interval | 331–407 ms | 284–346 ms | 160–176 ms |
 
 The 165 ms do not show that this fork is faster than the original with its 219 ms. That was measured on other hardware, and the post does not give the screen size or the connection. We also chose the 40 ms wait on this very page.
+
+At 1080p the median is **279 ms** over 16 games, with the wait. 15 of them took 268 to 304 ms, and the first one took 449 ms. The screen was 1920×1080 and the pictures sent were 1920×1088. Five games at 1280×736, played in between as a check, had a median of 164 ms.
 
 ### Click accuracy and the cache format
 
