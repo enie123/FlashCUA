@@ -349,9 +349,11 @@ def setup_x(a):
     if a.display: os.environ["DISPLAY"] = a.display
 
 
+def setup_key(): os.environ.setdefault("LIVE_KEY", (HERE / ".run/key").read_text().strip() if (HERE / ".run/key").exists() else "")
+
+
 def setup_env(a):
-    setup_x(a)
-    os.environ.setdefault("LIVE_KEY", (HERE / ".run/key").read_text().strip() if (HERE / ".run/key").exists() else "")
+    setup_x(a); setup_key()
     options = dict(json.loads(a.options)) if a.options else {}
     if a.machine: options["machine"] = a.machine
     from desk import Desk, Hands

@@ -1,0 +1,5 @@
+{
+  "description": "FlashCUA with Qwen4-35B-A3B in a local ninfer server. Needs FLASHCUA_ROOT and a running live/local.sh.",
+  "required_environment_variables": ["FLASHCUA_ROOT"],
+  "optional_environment_variables": ["FLASHCUA_PYTHON", "FLASHCUA_RELAY", "FLASHCUA_SIZE", "FLASHCUA_TIMEOUT", "FLASHCUA_ACTIONS", "FLASHCUA_OUT", "FLASHCUA_OPTIONS", "LIVE_KEY", "LIVENET_LIB"]
+}

@@ -15,6 +15,7 @@
 !/tools/*.sh
 !/tools/overlays.json
 !/tools/requirements*.txt
+!/tools/osworld/
 !/tests/
 /tests/*
 !/tests/*.py
