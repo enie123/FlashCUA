@@ -16,6 +16,8 @@
 
 Give FlashCUA a typed or spoken instruction. A vision-language model reads your screen and streams clicks and keystrokes back to your desktop. With **Qwen4-35B-A3B on a single B300** and no additional training, we measured [**~100 ms from screen capture to action**](https://cmu-l3.github.io/blog/2026/flashcua/#overview) on short turns.
 
+This fork also runs on **one RTX 5090 without a cloud**: [what changed and how it performs](#on-one-rtx-5090-changes-and-results).
+
 [![FlashCUA and Skydive playing Human Benchmark Aim Trainer side by side at normal speed](docs/aim-trainer.gif)](https://cmu-l3.github.io/blog/2026/flashcua/#qual-aim)
 
 **Aim Trainer at 1× speed.** Across 30 targets, FlashCUA averaged **219 ms per target** with Qwen4, compared with **504 ms** for Skydive. The next target appears only after a hit, so the [game clock](https://cmu-l3.github.io/blog/2026/flashcua/#results-reaction) also includes the wait for the browser to draw it and the client to capture it.
@@ -112,6 +114,104 @@ Each [Aim Trainer time](https://cmu-l3.github.io/blog/2026/flashcua/#results-rea
 | [Muse Glimmer 1.5 30B](glimmer/) | 383&nbsp;ms | `glimmer` | 1 × B300 |
 
 On some tasks, Inkling and DeepSeek place clicks [about 40 pixels above or below the target](https://cmu-l3.github.io/blog/2026/flashcua/#limitations). The quickstart tests coordinate mapping with fixed replies. It cannot measure how accurately a model picks a target.
+
+## On one RTX 5090: changes and results
+
+This fork runs FlashCUA with Qwen4-35B-A3B on a single RTX 5090, without a cloud. The model runs in a local [ninfer](https://github.com/Neroued/ninfer) server. All results below were measured on 23 and 24 December 2026, on one machine.
+
+### What changed
+
+| Change | What it does | Details |
+| --- | --- | --- |
+| Local server | `live/local.sh` uses a ninfer server on the same machine in place of vLLM on Modal. Screenshots reach it through shared memory, once each | [Run locally](live/README.md#run-locally-with-ninfer) |
+| Action grammar | Limits each answer to one valid action. It also rules out typing an empty text, which the model sometimes repeated without end | [ninfer.py](live/ninfer.py) |
+| Talk mode | One open session that you speak to and can interrupt | [Talk to it](live/README.md#talk-to-it-on-linux) |
+| Shorter pauses | Old screenshots are collapsed after about 210 steps, not 24, and mostly while the session is idle | [Run locally](live/README.md#run-locally-with-ninfer) |
+| 40 ms wait | The Linux client lets the screen redraw after an action before it takes the next screenshot. This wait is part of every time below | [Why](live/README.md#the-40-ms-wait-after-each-action) |
+| Thinking limit | `{"max_thinking":400}` ends a thought after 400 tokens. Off by default, see the results | [Run locally](live/README.md#run-locally-with-ninfer) |
+| OSWorld-50 | Scripts that run the benchmark on this machine, with fast screenshots and input | [tools/osworld](tools/osworld/README.md) |
+
+ninfer needs changes too: the route `/v1/chat/serialized` and, for the thinking limit, the field `thinking_budget` in it. They are on its branch `flashcua-live`.
+
+### OSWorld-50
+
+50 desktop tasks from [CUA-Speedrun](https://github.com/cua-speedrun/cua-speedrun) 0.3.14, with three full runs for each of our columns:
+
+| | B300, published | 1920×1088 | 1920×1088, thinking limit 400 | 1280×736 |
+| --- | ---: | ---: | ---: | ---: |
+| Average score | 75.8% | 73.6% | 71.6% | 67.0% |
+| Score of each run | one run | 75.6, 75.6, 69.6 | 69.6, 65.6, 79.6 | 63.8, 71.6, 65.6 |
+| Tasks passed | 37 of 50 | 105 of 150 | 102 of 150 | 96 of 150 |
+| Median time | 6.4 s | 12.7 s | 14.0 s | 11.0 s |
+| Mean time | 16.1 s | 39.1 s | 33.3 s | 46.5 s |
+| Median and mean steps | 11 and 22.9 | 17 and 30.6 | 19 and 38.2 | 19 and 39.5 |
+| Stopped at our limit of 5 minutes | not published | 7 | 2 | 14 |
+
+- **Score:** at 1920×1088 we see no difference from the published result, but 50 tasks could not show a small one. The uncertainty of our 73.6% is about 10 points either way.
+- **Time:** a typical task takes about twice as long as on the B300, and the average is 2.4 times as long.
+- **Thinking limit:** without it, 342 answers in 150 tasks thought up to the 1,500-token maximum and then did nothing. The limit ends that, but the model then takes about a quarter more steps. The differences in score and time are within chance, so it stays off.
+- **1280×736:** the first token comes after 85 ms, not 189 ms, but tasks do not get reliably faster. Spreadsheets suffer most: 12 of 30 passed, against 18 of 30 at 1920×1088. All other tasks passed about as often (84 and 87 of 120). The differences in total score (-6.7 points, 95% interval -16.0 to +2.8) and time are within chance.
+- **Conditions differed a little.** The last two columns use a faster PNG packer, which saves about 25 ms for each screenshot. Runs 2 and 3 at 1280×736 shared the machine with other work and used a 4 GiB model cache, not 6 GiB. The model's own speed was the same as in run 1.
+- **Do not read these as leaderboard results.** Our copy of the benchmark has faster input and screenshots, two corrections to its setup and a limit of five minutes for a task. [What differs](tools/osworld/README.md#what-differs-from-the-published-run).
+
+**Why ours takes longer.** Average time for a task in the three runs at 1920×1088 without the limit:
+
+| Stage | Seconds | Share |
+| --- | ---: | ---: |
+| Writing tokens, 93% of them thinking | 21.7 | 56% |
+| Waiting for the first token: reading the screenshot | 9.2 | 24% |
+| Carrying out the actions | 3.6 | 9% |
+| Taking and sending screenshots | 2.5 | 6% |
+| Waiting for the next picture, with the 40 ms | 1.6 | 4% |
+| Start and end | 0.5 | 1% |
+
+Most of the gap is the speed of the GPU. The B300 is published with 1,019 tokens/s and 44.7 ms to the first token. We measured 470 tokens/s and 189 ms. With their speeds, our recorded answers would have taken 6.4 s in the median and 20.1 s on average. That is a calculation, not a run. It does not explain everything: our tasks take more steps, and the tokens of the published run are not known.
+
+### Latency of one turn
+
+Median from the screenshot to the finished click, on short turns:
+
+| | B300, 1080p (published) | RTX 5090, 1920×1088 | RTX 5090, 1280×736 |
+| --- | ---: | ---: | ---: |
+| Reading the screenshot (vision and prefill) | 36 ms | 162 ms | 67 ms |
+| Writing the answer | ~19 ms | 55 ms | 35 ms |
+| Everything else | ~45 ms | 35 ms | 16 ms |
+| **Total** | **~100 ms** | **252 ms** | **118 ms** |
+
+The totals are sums of the stages. "Everything else" includes a network only on the B300. Before the route `/v1/chat/serialized` the totals were 289 and 144 ms. [All stages and how they were measured](docs/latency.md).
+
+### Aim Trainer
+
+58 games on the real page at 1280×736, in random order:
+
+| | First local version | Fixed, without the 40 ms wait | Fixed, with the wait |
+| --- | ---: | ---: | ---: |
+| Games | 19 | 20 | 19 |
+| Time per target, median | 374 ms | 326 ms | **165 ms** |
+| 95% interval | 331–407 ms | 284–346 ms | 160–176 ms |
+
+Do not compare 165 ms with the 219 ms above. That was measured at 1080p, over a network and on other hardware.
+
+### Click accuracy and the cache format
+
+Share of answers that hit a button on synthetic screens, by the format of ninfer's cache. Each figure is the average of four button sizes from 120×48 down to 16×16 pixels:
+
+| Screen | `fp8` | `k8v4` | `nvfp4` |
+| --- | ---: | ---: | ---: |
+| 1280×736 | 89.8% | 90.7% | 88.6% |
+| 1920×1088 | 93.8% | 94.2% | 91.1% |
+| Context in 3.5 GiB, tokens | ~330,000 | ~414,000 | ~570,000 |
+
+`k8v4` is as accurate as `fp8` and holds more context. `nvfp4` holds the most, but loses about 3 points at 1920×1088. [All sizes](live/README.md#run-locally-with-ninfer).
+
+### Repeat the measurements
+
+```bash
+.venv/bin/python tools/check_ninfer.py --desktop          # accuracy and latency, about a minute
+.venv/bin/python tools/ninfer_stages.py --log ninfer.log  # latency by stage
+tools/osworld/run.sh setup                                # OSWorld-50: once, 60 GB of disk
+tools/osworld/run.sh first                                # all 50 tasks, about 46 minutes
+```
 
 ## Citation
 
