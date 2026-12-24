@@ -301,9 +301,10 @@ class Session(session.Session):
         super()._frame(f, raw)
 
     def _request(self, ids, at, max_tokens):
-        self.nreq += 1; c = self.ctx; c.wrote = []
+        self.nreq += 1; c = self.ctx; c.wrote = []; sample = self.sample
         if max_tokens == 1: c.marks.add(len(ids))                                            # (read ahead: something is to follow)
-        return self.engine.generate(c.parts(ids, at), [f for _, f in at], max_tokens, self.sample, c.effort != "off", self.rules if max_tokens > 1 else None, c.wrote)
+        elif c.effort != "off" and (most := self.o.get("max_thinking")): sample = {**sample, "thinking_budget": int(most)}      # (there ninfer ends the thought itself, and the answer follows)
+        return self.engine.generate(c.parts(ids, at), [f for _, f in at], max_tokens, sample, c.effort != "off", self.rules if max_tokens > 1 else None, c.wrote)
 
     def _cut(self):
         c, cut = self.ctx, self.ctx.cut

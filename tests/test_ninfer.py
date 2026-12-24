@@ -280,6 +280,13 @@ class ClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(a["structured_outputs"], {"grammar": ninfer.grammar()}); self.assertNotIn("stop", a); self.assertNotIn("logit_bias", a); self.assertTrue(written(a["prompt"]).endswith("Click it.<|im_end|>\n<|im_start|>assistant\n<think>"))
         await asyncio.sleep(.02); self.assertEqual(self.left, [], "an answer that is complete is not cancelled")
 
+    async def test_thinking_limit(self):
+        """`max_thinking` goes to ninfer with every answer that thinks, and only when it is set."""
+        self.script = lambda n: self.answer("hm", "«click!1,1»")
+        for options, limit in (({}, None), ({"max_thinking": 400}, 400), ({"max_thinking": 400, "effort": "off"}, None)):
+            s = make_session(self.engine, **options); s._say(0, 0, "x"); await s.prime(frame(s, 1)); await s.turn(frame(s, 2)); read, asked = self.asked[-2:]
+            self.assertEqual((read["max_tokens"], read.get("thinking_budget"), asked.get("thinking_budget")), (1, None, limit), options)
+
     async def test_pixels_are_sent_once(self):
         """Over a session with its small copies: what ninfer holds is what was on the screen. When it has lost some, it gets them again."""
         s = make_session(self.engine, full_keep=3); s._say(0, 0, "Click."); self.script = lambda n: self.answer("hm", "«click!1,1»"); sent = lambda a: [x["id"] for x in a["prompt"] if isinstance(x, dict) and "pixels" in x]
